@@ -4,7 +4,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   increment,
   limit,
   orderBy,
@@ -13,6 +15,9 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
+  type DocumentData,
+  type DocumentReference,
+  type Query,
 } from 'firebase/firestore';
 import {
   DEFAULT_EDUCATION,
@@ -51,8 +56,9 @@ export function sanitizeUrl(raw?: string): string {
     if (trimmed.startsWith('//') || trimmed.includes('..')) return '';
     return /^\/[a-zA-Z0-9][a-zA-Z0-9._/\-]*$/.test(trimmed) ? trimmed : '';
   }
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
     return parsed.toString();
   } catch {
@@ -63,8 +69,9 @@ export function sanitizeUrl(raw?: string): string {
 export function sanitizeExternalUrl(raw?: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed || trimmed.includes('\\') || /[\r\n\t]/.test(trimmed)) return '';
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
     return parsed.toString();
   } catch {
@@ -89,7 +96,7 @@ export function sanitizeId(input: string, fallback = 'item'): string {
   return cleaned || `${fallback}-${Date.now().toString(36)}`;
 }
 
-export async function loadPortfolioContent(): Promise<{
+export interface LoadedPortfolioContent {
   profile: ProfileData;
   projects: ProjectItem[];
   skills: SkillItem[];
@@ -97,17 +104,75 @@ export async function loadPortfolioContent(): Promise<{
   education: EducationItem[];
   stats: PublicStatsData;
   seeded: boolean;
-}> {
-  const [profileSnap, projectsSnap, skillsSnap, expSnap, eduSnap, statsSnap] = await Promise.all([
-    getDoc(doc(db, 'profile', 'main')).catch(() => null),
-    getDocs(query(collection(db, 'projects'), orderBy('sortOrder', 'asc'), limit(30))).catch(() => null),
-    getDocs(query(collection(db, 'skills'), orderBy('sortOrder', 'asc'), limit(60))).catch(() => null),
-    getDocs(query(collection(db, 'experiences'), orderBy('sortOrder', 'asc'), limit(20))).catch(() => null),
-    getDocs(query(collection(db, 'education'), orderBy('sortOrder', 'asc'), limit(15))).catch(() => null),
-    getDoc(doc(db, 'stats', 'public')).catch(() => null),
+  hadError: boolean;
+  failedKeys: string[];
+}
+
+export async function loadPortfolioContent(options?: {
+  forceServer?: boolean;
+}): Promise<LoadedPortfolioContent> {
+  const forceServer = Boolean(options?.forceServer);
+
+  const readDocSafe = async (ref: DocumentReference<DocumentData>) => {
+    if (forceServer) {
+      try {
+        return await getDocFromServer(ref);
+      } catch {
+        // Fallback to standard read if momentarily offline
+        return await getDoc(ref);
+      }
+    }
+    return await getDoc(ref);
+  };
+
+  const readQuerySafe = async (q: Query<DocumentData>) => {
+    if (forceServer) {
+      try {
+        return await getDocsFromServer(q);
+      } catch {
+        return await getDocs(q);
+      }
+    }
+    return await getDocs(q);
+  };
+
+  const withRetry = async <T,>(fn: () => Promise<T>, label: string): Promise<{ ok: true; value: T } | { ok: false; label: string }> => {
+    try {
+      return { ok: true, value: await fn() };
+    } catch {
+      // Single retry with brief delay handles flaky mobile/proxy handshakes
+      await new Promise((r) => setTimeout(r, 700));
+      try {
+        return { ok: true, value: await fn() };
+      } catch (err) {
+        console.warn(`Firestore load failed for ${label}:`, err);
+        return { ok: false, label };
+      }
+    }
+  };
+
+  const [profileRes, projectsRes, skillsRes, expRes, eduRes, statsRes] = await Promise.all([
+    withRetry(() => readDocSafe(doc(db, 'profile', 'main')), 'profile'),
+    withRetry(() => readQuerySafe(query(collection(db, 'projects'), orderBy('sortOrder', 'asc'), limit(30))), 'projects'),
+    withRetry(() => readQuerySafe(query(collection(db, 'skills'), orderBy('sortOrder', 'asc'), limit(60))), 'skills'),
+    withRetry(() => readQuerySafe(query(collection(db, 'experiences'), orderBy('sortOrder', 'asc'), limit(20))), 'experiences'),
+    withRetry(() => readQuerySafe(query(collection(db, 'education'), orderBy('sortOrder', 'asc'), limit(15))), 'education'),
+    withRetry(() => readDocSafe(doc(db, 'stats', 'public')), 'stats'),
   ]);
 
+  const failedKeys = [profileRes, projectsRes, skillsRes, expRes, eduRes, statsRes]
+    .filter((r): r is { ok: false; label: string } => !r.ok)
+    .map((r) => r.label);
+
+  const profileSnap = profileRes.ok ? profileRes.value : null;
+  const projectsSnap = projectsRes.ok ? projectsRes.value : null;
+  const skillsSnap = skillsRes.ok ? skillsRes.value : null;
+  const expSnap = expRes.ok ? expRes.value : null;
+  const eduSnap = eduRes.ok ? eduRes.value : null;
+  const statsSnap = statsRes.ok ? statsRes.value : null;
+
   const hasProfile = Boolean(profileSnap && profileSnap.exists());
+  const isFullySeeded = Boolean(hasProfile && statsSnap && statsSnap.exists());
 
   const profile: ProfileData = hasProfile
     ? {
@@ -116,38 +181,50 @@ export async function loadPortfolioContent(): Promise<{
       }
     : DEFAULT_PROFILE;
 
-  const projects: ProjectItem[] =
-    projectsSnap && !projectsSnap.empty
+  const projects: ProjectItem[] = projectsSnap
+    ? !projectsSnap.empty
       ? projectsSnap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<ProjectItem, 'id'>),
           updatedAt: formatTimestamp(d.data()?.updatedAt),
         }))
-      : DEFAULT_PROJECTS;
+      : isFullySeeded
+        ? []
+        : DEFAULT_PROJECTS
+    : DEFAULT_PROJECTS;
 
-  const skills: SkillItem[] =
-    skillsSnap && !skillsSnap.empty
+  const skills: SkillItem[] = skillsSnap
+    ? !skillsSnap.empty
       ? skillsSnap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<SkillItem, 'id'>),
         }))
-      : DEFAULT_SKILLS;
+      : isFullySeeded
+        ? []
+        : DEFAULT_SKILLS
+    : DEFAULT_SKILLS;
 
-  const experiences: ExperienceItem[] =
-    expSnap && !expSnap.empty
+  const experiences: ExperienceItem[] = expSnap
+    ? !expSnap.empty
       ? expSnap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<ExperienceItem, 'id'>),
         }))
-      : DEFAULT_EXPERIENCES;
+      : isFullySeeded
+        ? []
+        : DEFAULT_EXPERIENCES
+    : DEFAULT_EXPERIENCES;
 
-  const education: EducationItem[] =
-    eduSnap && !eduSnap.empty
+  const education: EducationItem[] = eduSnap
+    ? !eduSnap.empty
       ? eduSnap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<EducationItem, 'id'>),
         }))
-      : DEFAULT_EDUCATION;
+      : isFullySeeded
+        ? []
+        : DEFAULT_EDUCATION
+    : DEFAULT_EDUCATION;
 
   const stats: PublicStatsData =
     statsSnap && statsSnap.exists()
@@ -167,6 +244,8 @@ export async function loadPortfolioContent(): Promise<{
     education,
     stats,
     seeded: hasProfile,
+    hadError: failedKeys.length > 0,
+    failedKeys,
   };
 }
 

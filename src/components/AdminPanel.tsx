@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
   Check,
@@ -33,6 +33,8 @@ import {
   deleteSkill,
   fetchAdminMessages,
   isValidEmailAddress,
+  sanitizeExternalUrl,
+  sanitizeUrl,
   saveEducation,
   saveExperience,
   saveProfile,
@@ -95,6 +97,7 @@ export function AdminPanel({
   const [pForm, setPForm] = useState<ProfileData>(profile);
   const [aboutText, setAboutText] = useState(profile.aboutParagraphs.join('\n\n'));
   const [savingProfile, setSavingProfile] = useState(false);
+  const profileDirtyRef = useRef(false);
 
   // Messages inbox
   const [messages, setMessages] = useState<MessageItem[]>([]);
@@ -184,9 +187,53 @@ export function AdminPanel({
   }, [user, isEmailVerifiedAdmin]);
 
   useEffect(() => {
+    if (profileDirtyRef.current) return;
     setPForm(profile);
     setAboutText(profile.aboutParagraphs.join('\n\n'));
   }, [profile]);
+
+  const formatFirestoreActionError = (err: unknown, fallback: string): string => {
+    let rawMessage = '';
+    if (err instanceof Error) {
+      rawMessage = err.message;
+    } else if (typeof err === 'string') {
+      rawMessage = err;
+    }
+    let detail = rawMessage;
+    try {
+      const parsed = JSON.parse(rawMessage) as { error?: unknown };
+      if (typeof parsed?.error === 'string') {
+        detail = parsed.error;
+      }
+    } catch {
+      // not JSON, inspect rawMessage directly
+    }
+    const lower = detail.toLowerCase();
+    if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+      return `${fallback} دسترسی نوشتن در دیتابیس رد شد؛ مطمئن شوید ایمیل شما تأیید شده یا سند admins/{UID} در Firestore ثبت است.`;
+    }
+    if (lower.includes('unauthenticated')) {
+      return `${fallback} نشست مدیریت منقضی شده است. لطفاً یک بار خارج شوید و دوباره وارد شوید.`;
+    }
+    if (
+      lower.includes('unavailable') ||
+      lower.includes('client is offline') ||
+      lower.includes('network') ||
+      lower.includes('failed to fetch')
+    ) {
+      return `${fallback} ارتباط با سرور دیتابیس برقرار نشد. اینترنت یا VPN/فیلترشکن را بررسی کرده و دوباره امتحان کنید.`;
+    }
+    if (lower.includes('deadline-exceeded') || lower.includes('timeout')) {
+      return `${fallback} زمان پاسخ‌گویی سرور به پایان رسید. دوباره تلاش کنید.`;
+    }
+    if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+      return `${fallback} سقف درخواست‌های دیتابیس موقتاً پر شده است. کمی بعد دوباره امتحان کنید.`;
+    }
+    if (lower.includes('invalid-argument') || lower.includes('too large')) {
+      return `${fallback} یکی از فیلدها بیش از حد طولانی یا نامعتبر است.`;
+    }
+    return fallback;
+  };
 
   useEffect(() => {
     if (!isAdmin || tab !== 'messages') return;
@@ -196,9 +243,12 @@ export function AdminPanel({
       .then((list) => {
         if (!cancelled) setMessages(list);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
-          setFeedback({ type: 'err', text: 'دریافت پیام‌ها از دیتابیس ناموفق بود.' });
+          setFeedback({
+            type: 'err',
+            text: formatFirestoreActionError(err, 'دریافت پیام‌ها از دیتابیس ناموفق بود.'),
+          });
         }
       })
       .finally(() => {
@@ -211,7 +261,12 @@ export function AdminPanel({
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
-    setTimeout(() => setFeedback((prev) => (prev?.text === text ? null : prev)), 4000);
+    setTimeout(() => setFeedback((prev) => (prev?.text === text ? null : prev)), 6000);
+  };
+
+  const updatePForm = (patch: Partial<ProfileData>) => {
+    profileDirtyRef.current = true;
+    setPForm((prev) => ({ ...prev, ...patch }));
   };
 
   const mapAuthError = (err: unknown): string => {
@@ -520,8 +575,8 @@ export function AdminPanel({
       await seedDatabaseWithDefaults();
       await onRefresh();
       notify('ok', 'تمام داده‌های اولیه با موفقیت در Firebase Firestore ذخیره شدند.');
-    } catch {
-      notify('err', 'خطا در ذخیره‌ی داده‌های اولیه.');
+    } catch (err) {
+      notify('err', formatFirestoreActionError(err, 'خطا در ذخیره‌ی داده‌های اولیه.'));
     } finally {
       setSeeding(false);
     }
@@ -529,20 +584,46 @@ export function AdminPanel({
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
+    const cleanEmail = pForm.email.trim().toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      notify('err', 'ایمیل تماس واردشده معتبر نیست.');
+      return;
+    }
+    if (pForm.linkedinUrl?.trim() && !sanitizeExternalUrl(pForm.linkedinUrl)) {
+      notify('err', 'لینک LinkedIn معتبر نیست (مثال: linkedin.com/in/username).');
+      return;
+    }
+    if (pForm.telegramUrl?.trim() && !sanitizeExternalUrl(pForm.telegramUrl)) {
+      notify('err', 'لینک Telegram معتبر نیست (مثال: t.me/username).');
+      return;
+    }
+    if (pForm.resumeUrl?.trim() && !sanitizeExternalUrl(pForm.resumeUrl)) {
+      notify('err', 'لینک فایل رزومه معتبر نیست.');
+      return;
+    }
+
     setSavingProfile(true);
     try {
       const paragraphs = aboutText
         .split(/\n{2,}/)
         .map((s) => s.trim())
         .filter(Boolean);
-      await saveProfile({
+      const nextProfile: ProfileData = {
         ...pForm,
+        email: cleanEmail,
+        linkedinUrl: pForm.linkedinUrl?.trim() ? sanitizeExternalUrl(pForm.linkedinUrl) : '',
+        telegramUrl: pForm.telegramUrl?.trim() ? sanitizeExternalUrl(pForm.telegramUrl) : '',
+        resumeUrl: pForm.resumeUrl?.trim() ? sanitizeExternalUrl(pForm.resumeUrl) : '',
         aboutParagraphs: paragraphs.length ? paragraphs : [pForm.shortBio],
-      });
+      };
+      await saveProfile(nextProfile);
+      profileDirtyRef.current = false;
+      setPForm(nextProfile);
+      setAboutText(nextProfile.aboutParagraphs.join('\n\n'));
       await onRefresh();
       notify('ok', 'اطلاعات پروفایل و بخش درباره من ذخیره شد.');
-    } catch {
-      notify('err', 'ذخیره‌ی پروفایل ناموفق بود.');
+    } catch (err) {
+      notify('err', formatFirestoreActionError(err, 'ذخیره‌ی پروفایل ناموفق بود.'));
     } finally {
       setSavingProfile(false);
     }
@@ -550,6 +631,19 @@ export function AdminPanel({
 
   const handleSaveProject = async (e: FormEvent) => {
     e.preventDefault();
+    if (projForm.imageUrl.trim() && !sanitizeUrl(projForm.imageUrl)) {
+      notify('err', 'آدرس تصویر پروژه معتبر نیست (از https:// یا مسیر /assets/... استفاده کنید).');
+      return;
+    }
+    if (projForm.liveUrl.trim() && !sanitizeExternalUrl(projForm.liveUrl)) {
+      notify('err', 'لینک دمو/زنده پروژه معتبر نیست.');
+      return;
+    }
+    if (projForm.repoUrl.trim() && !sanitizeExternalUrl(projForm.repoUrl)) {
+      notify('err', 'لینک مخزن GitHub پروژه معتبر نیست.');
+      return;
+    }
+
     try {
       await saveProject({
         id: projForm.id || projForm.slug || `proj-${Date.now().toString(36)}`,
@@ -583,8 +677,8 @@ export function AdminPanel({
       });
       await onRefresh();
       notify('ok', 'پروژه ذخیره شد.');
-    } catch {
-      notify('err', 'ذخیره‌ی پروژه با خطا مواجه شد.');
+    } catch (err) {
+      notify('err', formatFirestoreActionError(err, 'ذخیره‌ی پروژه با خطا مواجه شد.'));
     }
   };
 
@@ -609,8 +703,8 @@ export function AdminPanel({
       });
       await onRefresh();
       notify('ok', 'مهارت ذخیره شد.');
-    } catch {
-      notify('err', 'خطا در ذخیره‌ی مهارت.');
+    } catch (err) {
+      notify('err', formatFirestoreActionError(err, 'خطا در ذخیره‌ی مهارت.'));
     }
   };
 
@@ -641,8 +735,8 @@ export function AdminPanel({
       });
       await onRefresh();
       notify('ok', 'سابقه کاری ذخیره شد.');
-    } catch {
-      notify('err', 'خطا در ذخیره‌ی سابقه کاری.');
+    } catch (err) {
+      notify('err', formatFirestoreActionError(err, 'خطا در ذخیره‌ی سابقه کاری.'));
     }
   };
 
@@ -669,8 +763,8 @@ export function AdminPanel({
       });
       await onRefresh();
       notify('ok', 'سابقه تحصیلی ذخیره شد.');
-    } catch {
-      notify('err', 'خطا در ذخیره‌ی سابقه تحصیلی.');
+    } catch (err) {
+      notify('err', formatFirestoreActionError(err, 'خطا در ذخیره‌ی سابقه تحصیلی.'));
     }
   };
 
@@ -763,7 +857,7 @@ export function AdminPanel({
               <input
                 className={inputClass}
                 value={pForm.displayName}
-                onChange={(e) => setPForm({ ...pForm, displayName: e.target.value })}
+                onChange={(e) => updatePForm({ displayName: e.target.value })}
                 required
               />
             </label>
@@ -773,7 +867,7 @@ export function AdminPanel({
                 className={`${inputClass} font-latin`}
                 dir="ltr"
                 value={pForm.handle}
-                onChange={(e) => setPForm({ ...pForm, handle: e.target.value })}
+                onChange={(e) => updatePForm({ handle: e.target.value })}
                 required
               />
             </label>
@@ -785,7 +879,7 @@ export function AdminPanel({
               <input
                 className={inputClass}
                 value={pForm.role}
-                onChange={(e) => setPForm({ ...pForm, role: e.target.value })}
+                onChange={(e) => updatePForm({ role: e.target.value })}
                 required
               />
             </label>
@@ -794,7 +888,7 @@ export function AdminPanel({
               <input
                 className={inputClass}
                 value={pForm.location || ''}
-                onChange={(e) => setPForm({ ...pForm, location: e.target.value })}
+                onChange={(e) => updatePForm({ location: e.target.value })}
               />
             </label>
           </div>
@@ -804,7 +898,7 @@ export function AdminPanel({
             <input
               className={inputClass}
               value={pForm.headline}
-              onChange={(e) => setPForm({ ...pForm, headline: e.target.value })}
+              onChange={(e) => updatePForm({ headline: e.target.value })}
               required
             />
           </label>
@@ -815,7 +909,7 @@ export function AdminPanel({
               rows={3}
               className={inputClass}
               value={pForm.shortBio}
-              onChange={(e) => setPForm({ ...pForm, shortBio: e.target.value })}
+              onChange={(e) => updatePForm({ shortBio: e.target.value })}
               required
             />
           </label>
@@ -826,7 +920,10 @@ export function AdminPanel({
               rows={6}
               className={inputClass}
               value={aboutText}
-              onChange={(e) => setAboutText(e.target.value)}
+              onChange={(e) => {
+                profileDirtyRef.current = true;
+                setAboutText(e.target.value);
+              }}
               required
             />
           </label>
@@ -839,7 +936,7 @@ export function AdminPanel({
                 dir="ltr"
                 className={`${inputClass} font-latin`}
                 value={pForm.email}
-                onChange={(e) => setPForm({ ...pForm, email: e.target.value })}
+                onChange={(e) => updatePForm({ email: e.target.value })}
                 required
               />
             </label>
@@ -849,7 +946,7 @@ export function AdminPanel({
                 dir="ltr"
                 className={`${inputClass} font-latin`}
                 value={pForm.githubUsername || ''}
-                onChange={(e) => setPForm({ ...pForm, githubUsername: e.target.value })}
+                onChange={(e) => updatePForm({ githubUsername: e.target.value })}
               />
             </label>
           </div>
@@ -860,8 +957,9 @@ export function AdminPanel({
               <input
                 dir="ltr"
                 className={`${inputClass} font-latin`}
+                placeholder="https://linkedin.com/in/..."
                 value={pForm.linkedinUrl || ''}
-                onChange={(e) => setPForm({ ...pForm, linkedinUrl: e.target.value })}
+                onChange={(e) => updatePForm({ linkedinUrl: e.target.value })}
               />
             </label>
             <label className="space-y-1 text-xs font-medium text-zinc-600 dark:text-zinc-400 block">
@@ -869,8 +967,9 @@ export function AdminPanel({
               <input
                 dir="ltr"
                 className={`${inputClass} font-latin`}
+                placeholder="https://t.me/..."
                 value={pForm.telegramUrl || ''}
-                onChange={(e) => setPForm({ ...pForm, telegramUrl: e.target.value })}
+                onChange={(e) => updatePForm({ telegramUrl: e.target.value })}
               />
             </label>
           </div>
@@ -1053,8 +1152,8 @@ export function AdminPanel({
                         await deleteProject(p.id);
                         await onRefresh();
                         notify('ok', 'پروژه حذف شد.');
-                      } catch {
-                        notify('err', 'حذف پروژه ناموفق بود.');
+                      } catch (err) {
+                        notify('err', formatFirestoreActionError(err, 'حذف پروژه ناموفق بود.'));
                       }
                     }}
                     className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg"
@@ -1142,8 +1241,8 @@ export function AdminPanel({
                       await deleteSkill(s.id);
                       await onRefresh();
                       notify('ok', 'مهارت حذف شد.');
-                    } catch {
-                      notify('err', 'خطا در حذف مهارت.');
+                    } catch (err) {
+                      notify('err', formatFirestoreActionError(err, 'خطا در حذف مهارت.'));
                     }
                   }}
                   className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg"
@@ -1226,8 +1325,8 @@ export function AdminPanel({
                       await deleteExperience(item.id);
                       await onRefresh();
                       notify('ok', 'حذف شد.');
-                    } catch {
-                      notify('err', 'خطا در حذف.');
+                    } catch (err) {
+                      notify('err', formatFirestoreActionError(err, 'خطا در حذف سابقه کاری.'));
                     }
                   }}
                   className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg"
@@ -1308,8 +1407,8 @@ export function AdminPanel({
                       await deleteEducation(item.id);
                       await onRefresh();
                       notify('ok', 'حذف شد.');
-                    } catch {
-                      notify('err', 'خطا در حذف.');
+                    } catch (err) {
+                      notify('err', formatFirestoreActionError(err, 'خطا در حذف سابقه تحصیلی.'));
                     }
                   }}
                   className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg"
@@ -1382,8 +1481,8 @@ export function AdminPanel({
                             setMessages((prev) =>
                               prev.map((m) => (m.id === msg.id ? { ...m, status: 'read' } : m))
                             );
-                          } catch {
-                            notify('err', 'به‌روزرسانی وضعیت پیام ناموفق بود.');
+                          } catch (err) {
+                            notify('err', formatFirestoreActionError(err, 'به‌روزرسانی وضعیت پیام ناموفق بود.'));
                           }
                         }}
                         title="علامت خوانده‌شده"
@@ -1405,8 +1504,8 @@ export function AdminPanel({
                             setMessages((prev) =>
                               prev.map((m) => (m.id === msg.id ? { ...m, status: 'archived' } : m))
                             );
-                          } catch {
-                            notify('err', 'بایگانی پیام ناموفق بود.');
+                          } catch (err) {
+                            notify('err', formatFirestoreActionError(err, 'بایگانی پیام ناموفق بود.'));
                           }
                         }}
                         title="بایگانی"
@@ -1421,8 +1520,8 @@ export function AdminPanel({
                         try {
                           await deleteMessage(msg.id);
                           setMessages((prev) => prev.filter((m) => m.id !== msg.id));
-                        } catch {
-                          notify('err', 'حذف پیام ناموفق بود.');
+                        } catch (err) {
+                          notify('err', formatFirestoreActionError(err, 'حذف پیام ناموفق بود.'));
                         }
                       }}
                       title="حذف"

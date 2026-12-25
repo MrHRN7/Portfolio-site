@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Equal, Github, Moon, Music, Sun } from 'lucide-react';
 import { AdminPanel } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -142,15 +142,19 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  const refreshContent = useCallback(async () => {
-    const data = await loadPortfolioContent();
-    setProfile(data.profile);
-    setProjects(data.projects);
-    setSkills(data.skills);
-    setExperiences(data.experiences);
-    setEducation(data.education);
-    setStats(data.stats);
-    setSeeded(data.seeded);
+  const lastRefreshAtRef = useRef<number>(0);
+
+  const refreshContent = useCallback(async (options?: { forceServer?: boolean }) => {
+    const data = await loadPortfolioContent(options);
+    lastRefreshAtRef.current = Date.now();
+    const failed = new Set(data.failedKeys);
+    if (!failed.has('profile')) setProfile(data.profile);
+    if (!failed.has('projects')) setProjects(data.projects);
+    if (!failed.has('skills')) setSkills(data.skills);
+    if (!failed.has('experiences')) setExperiences(data.experiences);
+    if (!failed.has('education')) setEducation(data.education);
+    if (!failed.has('stats')) setStats(data.stats);
+    if (!failed.has('profile')) setSeeded(data.seeded);
   }, []);
 
   useEffect(() => {
@@ -168,6 +172,25 @@ export default function App() {
         // ignore
       }
     });
+  }, [refreshContent]);
+
+  // Refresh when returning to tab or reconnecting internet (throttled to avoid extra reads)
+  useEffect(() => {
+    const handleMaybeRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastRefreshAtRef.current < 30_000) return;
+      void refreshContent();
+    };
+    const handleOnline = () => {
+      if (Date.now() - lastRefreshAtRef.current < 15_000) return;
+      void refreshContent({ forceServer: true });
+    };
+    document.addEventListener('visibilitychange', handleMaybeRefresh);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleMaybeRefresh);
+      window.removeEventListener('online', handleOnline);
+    };
   }, [refreshContent]);
 
   const navigate = useCallback((page: PageId, projectSlug?: string) => {
@@ -358,7 +381,7 @@ export default function App() {
               skills={skills}
               experiences={experiences}
               education={education}
-              onRefresh={refreshContent}
+              onRefresh={() => refreshContent({ forceServer: true })}
             />
           )}
 
