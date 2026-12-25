@@ -267,17 +267,25 @@ export function AdminPanel({
     switch (code) {
       case 'auth/popup-closed-by-user':
       case 'auth/cancelled-popup-request':
-        return 'پنجره ورود با گوگل بسته شد.';
+        return 'پنجره ورود با گوگل بسته شد. اگر دوباره روی دکمه بزنید پنجره باز می‌شود.';
       case 'auth/popup-blocked':
-        return 'مرورگر پنجره پاپ‌آپ ورود را مسدود کرد. لطفاً پاپ‌آپ را برای این سایت مجاز کنید.';
+        return 'مرورگر پنجره پاپ‌آپ ورود را مسدود کرد. پاپ‌آپ را برای این سایت مجاز کنید یا سایت را در تب مستقیم باز کنید.';
       case 'auth/unauthorized-domain':
-        return 'دامنه فعلی در تنظیمات Firebase Authentication مجاز نشده است.';
+        return 'این دامنه هنوز در Firebase Console ← Authentication ← Settings ← Authorized domains ثبت نشده است.';
+      case 'auth/account-exists-with-different-credential':
+        return 'این ایمیل قبلاً با روش ورود دیگری ثبت شده است.';
+      case 'auth/web-storage-unsupported':
+        return 'مرورگر دسترسی به حافظه نشست را مسدود کرده است (حالت ناشناس یا تنظیمات کوکی را بررسی کنید).';
       case 'auth/network-request-failed':
         return 'اتصال به سرور احراز هویت گوگل برقرار نشد. اینترنت یا VPN خود را بررسی کنید.';
       case 'auth/operation-not-allowed':
         return 'ورود با Google در Firebase Console فعال نشده است.';
+      case 'auth/internal-error':
+        return 'خطای داخلی در ارتباط با پنجره ورود گوگل رخ داد. لطفاً یک بار صفحه را رفرش کرده و دوباره امتحان کنید.';
       default:
-        return 'ورود با حساب گوگل ناموفق بود. دوباره تلاش کنید.';
+        return code
+          ? `ورود با حساب گوگل ناموفق بود (${code}).`
+          : 'ورود با حساب گوگل ناموفق بود. دوباره تلاش کنید.';
     }
   };
 

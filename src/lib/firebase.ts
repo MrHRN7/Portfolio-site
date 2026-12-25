@@ -92,10 +92,8 @@ export async function testConnection(): Promise<boolean> {
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export async function signInAdminWithGoogle(): Promise<User> {
-  await setPersistence(auth, browserSessionPersistence);
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export function signInAdminWithGoogle(): Promise<User> {
+  return signInWithPopup(auth, googleProvider).then((result) => result.user);
 }
 
 export async function checkAdminRegistry(uid: string): Promise<boolean> {
