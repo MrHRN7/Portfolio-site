@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Profile",
+      "description": "Public developer profile, hero headline, about-me paragraphs, and contact metadata editable by admin.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "handle": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "headline": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "shortBio": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "aboutParagraphs": { "type": "array" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "location": { "type": "string", "maxLength": 120 },
+        "githubUsername": { "type": "string", "maxLength": 60, "pattern": "^[a-zA-Z0-9\\-]*$" },
+        "linkedinUrl": { "type": "string", "maxLength": 300 },
+        "telegramUrl": { "type": "string", "maxLength": 300 },
+        "resumeUrl": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "handle", "role", "headline", "shortBio", "aboutParagraphs", "email", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Showcase project item in the developer portfolio.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 2500 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "techStack": { "type": "array" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "liveUrl": { "type": "string", "maxLength": 400 },
+        "repoUrl": { "type": "string", "maxLength": 400 },
+        "year": { "type": "string", "maxLength": 12 },
+        "featured": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "slug", "summary", "description", "category", "techStack", "year", "featured", "sortOrder", "updatedAt"]
+    },
+    "Skill": {
+      "title": "Skill",
+      "description": "Technical skill or developer tool entry.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["frontend", "backend", "database", "devops", "tools"] },
+        "proficiency": { "type": "number" },
+        "note": { "type": "string", "maxLength": 160 },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["name", "category", "proficiency", "sortOrder"]
+    },
+    "Experience": {
+      "title": "Experience",
+      "description": "Work or freelance experience timeline item.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "period": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "highlights": { "type": "array" },
+        "current": { "type": "boolean" },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["role", "company", "period", "description", "highlights", "current", "sortOrder"]
+    },
+    "Education": {
+      "title": "Education",
+      "description": "Academic education or certification record.",
+      "type": "object",
+      "properties": {
+        "degree": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "institution": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "field": { "type": "string", "maxLength": 120 },
+        "period": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 800 },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["degree", "institution", "period", "sortOrder"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Private contact form submission stored strictly for admin review.",
+      "type": "object",
+      "properties": {
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 5, "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["unread", "read", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderName", "senderEmail", "subject", "body", "status", "createdAt"]
+    },
+    "PublicStats": {
+      "title": "PublicStats",
+      "description": "Aggregate public portfolio counters updated via bounded +1 increments.",
+      "type": "object",
+      "properties": {
+        "totalVisits": { "type": "number" },
+        "profileLikes": { "type": "number" },
+        "resumeDownloads": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalVisits", "profileLikes", "resumeDownloads", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/profile/{docId}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "Public developer profile document (main)."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Public showcase projects managed by admin."
+    },
+    "/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/Skill" },
+      "description": "Public skills & tools list managed by admin."
+    },
+    "/experiences/{expId}": {
+      "schema": { "$ref": "#/entities/Experience" },
+      "description": "Public work experience timeline managed by admin."
+    },
+    "/education/{eduId}": {
+      "schema": { "$ref": "#/entities/Education" },
+      "description": "Public education history managed by admin."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Contact form inbox submissions; public create only, admin read/update/delete."
+    },
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/PublicStats" },
+      "description": "Public aggregate metrics (public) with +1 increment enforcement."
+    }
+  }
+}

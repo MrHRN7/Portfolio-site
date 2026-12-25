@@ -1,0 +1,181 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Vazirmatn", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-display: "Vazirmatn", "Plus Jakarta Sans", system-ui, sans-serif;
+    --font-latin: "Plus Jakarta Sans", "Vazirmatn", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+    font-feature-settings: "ss01", "tnum";
+  }
+
+  /* Subtle dark-mode optical compensation & balanced headlines */
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+}
+
+.font-latin {
+  font-family: var(--font-latin);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(124, 58, 237, 0.55);
+}
+
+/* Crisp compositor-only page entrance animation */
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-page-in {
+  animation: pageFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes eqBounce {
+  0%, 100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar-1 {
+  animation: eqBounce 0.9s ease-in-out infinite;
+}
+.eq-bar-2 {
+  animation: eqBounce 0.7s ease-in-out 0.15s infinite;
+}
+.eq-bar-3 {
+  animation: eqBounce 0.85s ease-in-out 0.3s infinite;
+}
+
+/* Always-mounted Vaul-style bottom-sheet drawer (zero mount/unmount race conditions, pure GPU transform: translate3d) */
+.vaul-backdrop {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 500ms cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s linear 500ms;
+  will-change: opacity;
+}
+
+.vaul-backdrop-closed {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 500ms cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s linear 500ms;
+}
+
+.vaul-backdrop-open {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    opacity 500ms cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s linear 0s;
+}
+
+.vaul-sheet {
+  transform: translate3d(0, 100%, 0);
+  transition: transform 500ms cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+}
+
+.vaul-sheet-closed {
+  transform: translate3d(0, 100%, 0);
+}
+
+.vaul-sheet-open {
+  transform: translate3d(0, 0, 0);
+}
+
+@media (min-width: 768px) {
+  .vaul-sheet {
+    transform: translate3d(0, 36px, 0) scale(0.96);
+    opacity: 0;
+    transition:
+      transform 480ms cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 380ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .vaul-sheet-closed {
+    transform: translate3d(0, 36px, 0) scale(0.96);
+    opacity: 0;
+  }
+  .vaul-sheet-open {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+.vaul-page-shell {
+  transform-origin: center top;
+  transition:
+    transform 500ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-radius 500ms cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 200ms ease,
+    color 200ms ease;
+  will-change: transform;
+}
+
+.vaul-page-shell-receded {
+  transform: scale(0.965) translate3d(0, 10px, 0);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-in,
+  .eq-bar-1,
+  .eq-bar-2,
+  .eq-bar-3 {
+    animation: none;
+  }
+  .vaul-backdrop,
+  .vaul-sheet,
+  .vaul-page-shell {
+    transition: none;
+  }
+}

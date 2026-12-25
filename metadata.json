@@ -1,0 +1,6 @@
+{
+  "name": "پورتفولیو HRN | توسعه‌دهنده فول‌استک",
+  "description": "وب‌سایت شخصی و پورتفولیوی فارسی توسعه‌دهنده فول‌استک با الهام از طراحی مینیمال، پنل مدیریت محتوا و بک‌اند ابری Firebase و Express.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

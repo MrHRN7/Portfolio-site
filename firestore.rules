@@ -1,0 +1,284 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email.lower() == 'hrn.master21@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalSafeExternalUrl(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is string &&
+        data[key].size() <= maxLen &&
+        (data[key] == '' || data[key].matches('^https?://[^\\s\\\\]+$'))
+      );
+    }
+
+    function isOptionalSafeImageUrl(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is string &&
+        data[key].size() <= maxLen &&
+        (
+          data[key] == '' ||
+          data[key].matches('^https?://[^\\s\\\\]+$') ||
+          (data[key].matches('^/[a-zA-Z0-9][a-zA-Z0-9._/\\-]*$') && !data[key].matches('.*\\.\\..*'))
+        )
+      );
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll([
+          'displayName', 'handle', 'role', 'headline', 'shortBio', 'aboutParagraphs', 'email', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'displayName', 'handle', 'role', 'headline', 'shortBio', 'aboutParagraphs',
+          'email', 'location', 'githubUsername', 'linkedinUrl', 'telegramUrl', 'resumeUrl', 'updatedAt'
+        ]) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 60 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 120 &&
+        data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 200 &&
+        data.shortBio is string && data.shortBio.size() >= 1 && data.shortBio.size() <= 1200 &&
+        data.aboutParagraphs is list && data.aboutParagraphs.size() >= 1 && data.aboutParagraphs.size() <= 10 &&
+        data.aboutParagraphs[0] is string && data.aboutParagraphs[0].size() <= 1500 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        isOptionalString(data, 'location', 120) &&
+        (!('githubUsername' in data) || (data.githubUsername is string && data.githubUsername.size() <= 39 && (data.githubUsername == '' || data.githubUsername.matches('^[a-zA-Z0-9]([a-zA-Z0-9\\-]{0,37}[a-zA-Z0-9])?$')))) &&
+        isOptionalSafeExternalUrl(data, 'linkedinUrl', 300) &&
+        isOptionalSafeExternalUrl(data, 'telegramUrl', 300) &&
+        isOptionalSafeExternalUrl(data, 'resumeUrl', 400) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'title', 'slug', 'summary', 'description', 'category', 'techStack', 'year', 'featured', 'sortOrder', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'slug', 'summary', 'description', 'category', 'techStack',
+          'imageUrl', 'liveUrl', 'repoUrl', 'year', 'featured', 'sortOrder', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80 && data.slug.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 2500 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.techStack is list && data.techStack.size() >= 1 && data.techStack.size() <= 12 &&
+        data.techStack[0] is string && data.techStack[0].size() <= 50 &&
+        isOptionalSafeImageUrl(data, 'imageUrl', 500) &&
+        isOptionalSafeExternalUrl(data, 'liveUrl', 400) &&
+        isOptionalSafeExternalUrl(data, 'repoUrl', 400) &&
+        data.year is string && data.year.size() >= 1 && data.year.size() <= 12 &&
+        data.featured is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSkill(data) {
+      return data.keys().hasAll(['name', 'category', 'proficiency', 'sortOrder']) &&
+        data.keys().hasOnly(['name', 'category', 'proficiency', 'note', 'sortOrder']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.category in ['frontend', 'backend', 'database', 'devops', 'tools'] &&
+        data.proficiency is number && data.proficiency >= 1 && data.proficiency <= 100 &&
+        isOptionalString(data, 'note', 160) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000;
+    }
+
+    function isValidExperience(data) {
+      return data.keys().hasAll(['role', 'company', 'period', 'description', 'highlights', 'current', 'sortOrder']) &&
+        data.keys().hasOnly(['role', 'company', 'period', 'location', 'description', 'highlights', 'current', 'sortOrder']) &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 120 &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 120 &&
+        data.period is string && data.period.size() >= 1 && data.period.size() <= 80 &&
+        isOptionalString(data, 'location', 120) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1200 &&
+        data.highlights is list && data.highlights.size() <= 10 &&
+        (data.highlights.size() == 0 || (data.highlights[0] is string && data.highlights[0].size() <= 300)) &&
+        data.current is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000;
+    }
+
+    function isValidEducation(data) {
+      return data.keys().hasAll(['degree', 'institution', 'period', 'sortOrder']) &&
+        data.keys().hasOnly(['degree', 'institution', 'field', 'period', 'description', 'sortOrder']) &&
+        data.degree is string && data.degree.size() >= 1 && data.degree.size() <= 140 &&
+        data.institution is string && data.institution.size() >= 1 && data.institution.size() <= 140 &&
+        isOptionalString(data, 'field', 120) &&
+        data.period is string && data.period.size() >= 1 && data.period.size() <= 80 &&
+        isOptionalString(data, 'description', 800) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderName', 'senderEmail', 'subject', 'body', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['senderName', 'senderEmail', 'subject', 'body', 'status', 'createdAt']) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 160 &&
+        data.senderEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180 &&
+        data.body is string && data.body.size() >= 5 && data.body.size() <= 3000 &&
+        data.status in ['unread', 'read', 'archived'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStats(data) {
+      return data.keys().hasAll(['totalVisits', 'profileLikes', 'resumeDownloads', 'updatedAt']) &&
+        data.keys().hasOnly(['totalVisits', 'profileLikes', 'resumeDownloads', 'updatedAt']) &&
+        data.totalVisits is int && data.totalVisits >= 0 && data.totalVisits <= 100000000 &&
+        data.profileLikes is int && data.profileLikes >= 0 && data.profileLikes <= 100000000 &&
+        data.resumeDownloads is int && data.resumeDownloads >= 0 && data.resumeDownloads <= 100000000 &&
+        data.updatedAt is timestamp;
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin registry (read-only by self or admin; managed via Firebase Console)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Public singleton profile document (locked to docId == 'main')
+    match /profile/{docId} {
+      allow get: if docId == 'main';
+      allow list: if false;
+      allow create: if isAdmin() && docId == 'main' && isValidProfile(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && docId == 'main' && isValidProfile(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'handle', 'role', 'headline', 'shortBio', 'aboutParagraphs',
+          'email', 'location', 'githubUsername', 'linkedinUrl', 'telegramUrl', 'resumeUrl', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && docId == 'main';
+    }
+
+    // Showcase projects
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(projectId) && isValidProject(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(projectId) && isValidProject(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'slug', 'summary', 'description', 'category', 'techStack',
+          'imageUrl', 'liveUrl', 'repoUrl', 'year', 'featured', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(projectId);
+    }
+
+    // Skills & Tools
+    match /skills/{skillId} {
+      allow get: if isValidId(skillId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(skillId) && isValidSkill(incoming());
+      allow update: if isAdmin() && isValidId(skillId) && isValidSkill(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'proficiency', 'note', 'sortOrder']);
+      allow delete: if isAdmin() && isValidId(skillId);
+    }
+
+    // Experience
+    match /experiences/{expId} {
+      allow get: if isValidId(expId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(expId) && isValidExperience(incoming());
+      allow update: if isAdmin() && isValidId(expId) && isValidExperience(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'company', 'period', 'location', 'description', 'highlights', 'current', 'sortOrder']);
+      allow delete: if isAdmin() && isValidId(expId);
+    }
+
+    // Education
+    match /education/{eduId} {
+      allow get: if isValidId(eduId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(eduId) && isValidEducation(incoming());
+      allow update: if isAdmin() && isValidId(eduId) && isValidEducation(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['degree', 'institution', 'field', 'period', 'description', 'sortOrder']);
+      allow delete: if isAdmin() && isValidId(eduId);
+    }
+
+    // Private contact messages (PII isolated)
+    match /messages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(messageId) &&
+        isValidMessage(incoming()) &&
+        incoming().status == 'unread' &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(messageId) &&
+        isValidMessage(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().senderName == existing().senderName &&
+        incoming().senderEmail == existing().senderEmail &&
+        incoming().subject == existing().subject &&
+        incoming().body == existing().body &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    // Aggregate public stats (locked to statId == 'public') with strict +1 integer increments
+    match /stats/{statId} {
+      allow get: if statId == 'public';
+      allow list: if false;
+      allow create: if isAdmin() && statId == 'public' && isValidStats(incoming()) && incoming().updatedAt == request.time;
+      allow update: if statId == 'public' &&
+        isValidStats(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalVisits', 'updatedAt']) &&
+            incoming().totalVisits == existing().totalVisits + 1 &&
+            incoming().profileLikes == existing().profileLikes &&
+            incoming().resumeDownloads == existing().resumeDownloads
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['profileLikes', 'updatedAt']) &&
+            incoming().profileLikes == existing().profileLikes + 1 &&
+            incoming().totalVisits == existing().totalVisits &&
+            incoming().resumeDownloads == existing().resumeDownloads
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['resumeDownloads', 'updatedAt']) &&
+            incoming().resumeDownloads == existing().resumeDownloads + 1 &&
+            incoming().totalVisits == existing().totalVisits &&
+            incoming().profileLikes == existing().profileLikes
+          )
+        );
+      allow delete: if false;
+    }
+  }
+}
