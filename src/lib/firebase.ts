@@ -1,12 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
+  GoogleAuthProvider,
   browserSessionPersistence,
   getAuth,
   onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
   setPersistence,
-  signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -90,19 +89,13 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-export async function signInAdminWithPassword(email: string, password: string): Promise<User> {
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function signInAdminWithGoogle(): Promise<User> {
   await setPersistence(auth, browserSessionPersistence);
-  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  const result = await signInWithPopup(auth, googleProvider);
   return result.user;
-}
-
-export async function sendAdminPasswordReset(email: string): Promise<void> {
-  await sendPasswordResetEmail(auth, email.trim());
-}
-
-export async function sendAdminVerificationEmail(): Promise<void> {
-  if (!auth.currentUser) throw new Error('No signed-in user');
-  await sendEmailVerification(auth.currentUser);
 }
 
 export async function checkAdminRegistry(uid: string): Promise<boolean> {

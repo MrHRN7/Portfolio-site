@@ -4,12 +4,8 @@ import {
   Check,
   Copy,
   Database,
-  Eye,
-  EyeOff,
-  KeyRound,
   Loader2,
   LogOut,
-  MailCheck,
   MailOpen,
   Plus,
   Save,
@@ -19,9 +15,7 @@ import {
 import { ADMIN_EMAIL } from '../data/defaultContent';
 import {
   checkAdminRegistry,
-  sendAdminPasswordReset,
-  sendAdminVerificationEmail,
-  signInAdminWithPassword,
+  signInAdminWithGoogle,
   signOutAdmin,
   type User,
 } from '../lib/firebase';
@@ -80,15 +74,8 @@ export function AdminPanel({
 }: AdminPanelProps) {
   const [tab, setTab] = useState<AdminTab>('profile');
   const [authBusy, setAuthBusy] = useState(false);
-  const [loginEmail, setLoginEmail] = useState<string>(ADMIN_EMAIL);
-  const [loginPassword, setLoginPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [failedAttempts, setFailedAttempts] = useState(0);
-  const [cooldownUntil, setCooldownUntil] = useState(0);
-  const [resetBusy, setResetBusy] = useState(false);
   const [isRegistryAdmin, setIsRegistryAdmin] = useState(false);
   const [checkingRegistry, setCheckingRegistry] = useState(false);
-  const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [copiedUid, setCopiedUid] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -278,76 +265,31 @@ export function AdminPanel({
         ? String((err as { code?: unknown }).code || '')
         : '';
     switch (code) {
-      case 'auth/invalid-credential':
-      case 'auth/wrong-password':
-      case 'auth/user-not-found':
-      case 'auth/invalid-email':
-        return 'ایمیل یا رمز عبور اشتباه است.';
-      case 'auth/too-many-requests':
-        return 'تعداد تلاش‌های ناموفق بیش از حد مجاز بوده است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.';
-      case 'auth/operation-not-allowed':
-        return 'ورود با ایمیل و رمز عبور در Firebase Console فعال نشده است. از مسیر Authentication → Sign-in method گزینه Email/Password را فعال کنید.';
+      case 'auth/popup-closed-by-user':
+      case 'auth/cancelled-popup-request':
+        return 'پنجره ورود با گوگل بسته شد.';
+      case 'auth/popup-blocked':
+        return 'مرورگر پنجره پاپ‌آپ ورود را مسدود کرد. لطفاً پاپ‌آپ را برای این سایت مجاز کنید.';
+      case 'auth/unauthorized-domain':
+        return 'دامنه فعلی در تنظیمات Firebase Authentication مجاز نشده است.';
       case 'auth/network-request-failed':
-        return 'اتصال به سرور احراز هویت برقرار نشد. اینترنت خود را بررسی کنید.';
+        return 'اتصال به سرور احراز هویت گوگل برقرار نشد. اینترنت یا VPN خود را بررسی کنید.';
+      case 'auth/operation-not-allowed':
+        return 'ورود با Google در Firebase Console فعال نشده است.';
       default:
-        return 'ورود ناموفق بود. لطفاً اطلاعات را بررسی کرده و دوباره تلاش کنید.';
+        return 'ورود با حساب گوگل ناموفق بود. دوباره تلاش کنید.';
     }
   };
 
-  const handlePasswordLogin = async (e: FormEvent) => {
-    e.preventDefault();
-    const now = Date.now();
-    if (cooldownUntil > now) {
-      const waitSec = Math.ceil((cooldownUntil - now) / 1000);
-      notify('err', `لطفاً ${waitSec} ثانیه صبر کرده و دوباره امتحان کنید.`);
-      return;
-    }
-    const cleanEmail = loginEmail.trim().toLowerCase();
-    if (!isValidEmailAddress(cleanEmail)) {
-      notify('err', 'لطفاً یک ایمیل معتبر وارد کنید.');
-      return;
-    }
-    if (loginPassword.length < 6) {
-      notify('err', 'رمز عبور باید حداقل ۶ کاراکتر باشد.');
-      return;
-    }
-
-    const passwordToSubmit = loginPassword;
+  const handleGoogleLogin = async () => {
     setAuthBusy(true);
     setFeedback(null);
     try {
-      await signInAdminWithPassword(cleanEmail, passwordToSubmit);
-      setLoginPassword('');
-      setFailedAttempts(0);
-      setCooldownUntil(0);
+      await signInAdminWithGoogle();
     } catch (err) {
-      setLoginPassword('');
-      const nextAttempts = failedAttempts + 1;
-      setFailedAttempts(nextAttempts);
-      if (nextAttempts >= 3) {
-        const delayMs = Math.min(60000, (nextAttempts - 2) * 15000);
-        setCooldownUntil(Date.now() + delayMs);
-      }
       notify('err', mapAuthError(err));
     } finally {
       setAuthBusy(false);
-    }
-  };
-
-  const handlePasswordReset = async () => {
-    const cleanEmail = loginEmail.trim().toLowerCase();
-    if (!isValidEmailAddress(cleanEmail)) {
-      notify('err', 'ابتدا ایمیل مدیریت را به‌درستی وارد کنید.');
-      return;
-    }
-    setResetBusy(true);
-    try {
-      await sendAdminPasswordReset(cleanEmail);
-    } catch {
-      // Keep neutral response to avoid leaking whether the account exists
-    } finally {
-      setResetBusy(false);
-      notify('ok', 'اگر این ایمیل در سیستم ثبت شده باشد، لینک بازیابی رمز عبور برایتان ارسال می‌شود.');
     }
   };
 
@@ -390,86 +332,49 @@ export function AdminPanel({
 
   if (!user) {
     return (
-      <section className="animate-page-in py-14 max-w-md mx-auto space-y-6">
-        <div className="text-center space-y-3">
+      <section className="animate-page-in py-16 max-w-md mx-auto text-center space-y-6">
+        <div className="space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-violet-600/15 text-violet-500 mx-auto inline-flex items-center justify-center">
-            <KeyRound className="w-6 h-6" />
+            <ShieldCheck className="w-6 h-6" />
           </div>
           <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">ورود به پنل مدیریت</h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            برای ویرایش محتوای سایت و مشاهده پیام‌ها، با ایمیل و رمز عبور شخصی مدیر وارد شوید.
+            برای ویرایش زنده محتوای سایت و مشاهده پیام‌ها، با حساب گوگل مدیریت وارد شوید.
           </p>
         </div>
 
-        <form
-          onSubmit={handlePasswordLogin}
-          className="p-5 sm:p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111114] space-y-4 shadow-sm"
+        <button
+          type="button"
+          onClick={handleGoogleLogin}
+          disabled={authBusy}
+          className="inline-flex items-center justify-center gap-3 px-6 py-3 text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-900 disabled:opacity-60 transition-colors w-full shadow-sm"
         >
-          <div>
-            <label htmlFor="admin-email" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-              ایمیل مدیر
-            </label>
-            <input
-              id="admin-email"
-              type="email"
-              dir="ltr"
-              required
-              autoComplete="username"
-              value={loginEmail}
-              onChange={(e) => setLoginEmail(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm font-latin rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="admin-password" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-              رمز عبور شخصی
-            </label>
-            <div className="relative">
-              <input
-                id="admin-password"
-                type={showPassword ? 'text' : 'password'}
-                dir="ltr"
-                required
-                minLength={6}
-                autoComplete="current-password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full pl-10 pr-3.5 py-2.5 text-sm font-latin rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
+          {authBusy ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
               />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'مخفی کردن رمز' : 'نمایش رمز'}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+              />
+            </svg>
+          )}
+          <span>{authBusy ? 'در حال اتصال به گوگل...' : 'ورود با حساب گوگل'}</span>
+        </button>
 
-          <button
-            type="submit"
-            disabled={authBusy}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white transition-colors w-full"
-          >
-            {authBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-            ورود امن به پنل
-          </button>
-
-          <div className="flex items-center justify-between pt-1 text-xs">
-            <button
-              type="button"
-              disabled={resetBusy}
-              onClick={handlePasswordReset}
-              className="text-violet-600 dark:text-violet-400 hover:underline disabled:opacity-50"
-            >
-              {resetBusy ? 'در حال ارسال...' : 'فراموشی رمز عبور؟'}
-            </button>
-            <span className="text-zinc-500">نشست محدود به همین تب</span>
-          </div>
-        </form>
+        <p className="text-xs text-zinc-500">نشست مدیریت فقط تا زمان بسته شدن همین تب فعال است.</p>
 
         {feedback && (
           <p
@@ -519,28 +424,6 @@ export function AdminPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-2">
-          {!user.emailVerified && (
-            <button
-              type="button"
-              disabled={verifyingEmail}
-              onClick={async () => {
-                setVerifyingEmail(true);
-                try {
-                  await sendAdminVerificationEmail();
-                  notify('ok', 'ایمیل تأیید ارسال شد. پس از کلیک روی لینک داخل ایمیل، دکمه «بررسی مجدد» را بزنید.');
-                } catch {
-                  notify('err', 'ارسال ایمیل تأیید ناموفق بود.');
-                } finally {
-                  setVerifyingEmail(false);
-                }
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-60"
-            >
-              {verifyingEmail ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
-              ارسال ایمیل تأیید
-            </button>
-          )}
-
           <button
             type="button"
             onClick={handleRecheckAccess}
@@ -555,7 +438,7 @@ export function AdminPanel({
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900"
           >
             <LogOut className="w-4 h-4" />
-            خروج
+            خروج و انتخاب حساب دیگر
           </button>
         </div>
 
