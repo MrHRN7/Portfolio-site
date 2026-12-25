@@ -2,9 +2,14 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   Archive,
   Check,
+  Copy,
   Database,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
   LogOut,
+  MailCheck,
   MailOpen,
   Plus,
   Save,
@@ -12,7 +17,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ADMIN_EMAIL } from '../data/defaultContent';
-import { signInAdminWithGoogle, signOutAdmin, type User } from '../lib/firebase';
+import {
+  checkAdminRegistry,
+  sendAdminPasswordReset,
+  sendAdminVerificationEmail,
+  signInAdminWithPassword,
+  signOutAdmin,
+  type User,
+} from '../lib/firebase';
 import {
   deleteEducation,
   deleteExperience,
@@ -66,6 +78,16 @@ export function AdminPanel({
 }: AdminPanelProps) {
   const [tab, setTab] = useState<AdminTab>('profile');
   const [authBusy, setAuthBusy] = useState(false);
+  const [loginEmail, setLoginEmail] = useState<string>(ADMIN_EMAIL);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [isRegistryAdmin, setIsRegistryAdmin] = useState(false);
+  const [checkingRegistry, setCheckingRegistry] = useState(false);
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [seeding, setSeeding] = useState(false);
 
@@ -136,7 +158,30 @@ export function AdminPanel({
     sortOrder: education.length + 1,
   });
 
-  const isAdmin = Boolean(user?.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL);
+  const isEmailVerifiedAdmin = Boolean(
+    user?.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL
+  );
+  const isAdmin = Boolean(user && (isEmailVerifiedAdmin || isRegistryAdmin));
+
+  useEffect(() => {
+    if (!user || isEmailVerifiedAdmin) {
+      setIsRegistryAdmin(false);
+      setCheckingRegistry(false);
+      return;
+    }
+    let cancelled = false;
+    setCheckingRegistry(true);
+    checkAdminRegistry(user.uid)
+      .then((ok) => {
+        if (!cancelled) setIsRegistryAdmin(ok);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingRegistry(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isEmailVerifiedAdmin]);
 
   useEffect(() => {
     setPForm(profile);
@@ -169,6 +214,113 @@ export function AdminPanel({
     setTimeout(() => setFeedback((prev) => (prev?.text === text ? null : prev)), 4000);
   };
 
+  const mapAuthError = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    switch (code) {
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+      case 'auth/invalid-email':
+        return 'ایمیل یا رمز عبور اشتباه است.';
+      case 'auth/too-many-requests':
+        return 'تعداد تلاش‌های ناموفق بیش از حد مجاز بوده است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.';
+      case 'auth/operation-not-allowed':
+        return 'ورود با ایمیل و رمز عبور در Firebase Console فعال نشده است. از مسیر Authentication → Sign-in method گزینه Email/Password را فعال کنید.';
+      case 'auth/network-request-failed':
+        return 'اتصال به سرور احراز هویت برقرار نشد. اینترنت خود را بررسی کنید.';
+      default:
+        return 'ورود ناموفق بود. لطفاً اطلاعات را بررسی کرده و دوباره تلاش کنید.';
+    }
+  };
+
+  const handlePasswordLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    const now = Date.now();
+    if (cooldownUntil > now) {
+      const waitSec = Math.ceil((cooldownUntil - now) / 1000);
+      notify('err', `لطفاً ${waitSec} ثانیه صبر کرده و دوباره امتحان کنید.`);
+      return;
+    }
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      notify('err', 'لطفاً یک ایمیل معتبر وارد کنید.');
+      return;
+    }
+    if (loginPassword.length < 6) {
+      notify('err', 'رمز عبور باید حداقل ۶ کاراکتر باشد.');
+      return;
+    }
+
+    const passwordToSubmit = loginPassword;
+    setAuthBusy(true);
+    setFeedback(null);
+    try {
+      await signInAdminWithPassword(cleanEmail, passwordToSubmit);
+      setLoginPassword('');
+      setFailedAttempts(0);
+      setCooldownUntil(0);
+    } catch (err) {
+      setLoginPassword('');
+      const nextAttempts = failedAttempts + 1;
+      setFailedAttempts(nextAttempts);
+      if (nextAttempts >= 3) {
+        const delayMs = Math.min(60000, (nextAttempts - 2) * 15000);
+        setCooldownUntil(Date.now() + delayMs);
+      }
+      notify('err', mapAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      notify('err', 'ابتدا ایمیل مدیریت را به‌درستی وارد کنید.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await sendAdminPasswordReset(cleanEmail);
+    } catch {
+      // Keep neutral response to avoid leaking whether the account exists
+    } finally {
+      setResetBusy(false);
+      notify('ok', 'اگر این ایمیل در سیستم ثبت شده باشد، لینک بازیابی رمز عبور برایتان ارسال می‌شود.');
+    }
+  };
+
+  const handleRecheckAccess = async () => {
+    if (!user) return;
+    setCheckingRegistry(true);
+    try {
+      await user.reload();
+      const inRegistry = await checkAdminRegistry(user.uid);
+      setIsRegistryAdmin(inRegistry);
+      if (!inRegistry && !user.emailVerified) {
+        notify('err', 'هنوز دسترسی مدیریت ثبت یا تأیید نشده است.');
+      }
+    } catch {
+      notify('err', 'بررسی وضعیت دسترسی ناموفق بود.');
+    } finally {
+      setCheckingRegistry(false);
+    }
+  };
+
+  const handleCopyUid = async () => {
+    if (!user) return;
+    try {
+      await navigator.clipboard.writeText(user.uid);
+      setCopiedUid(true);
+      setTimeout(() => setCopiedUid(false), 2000);
+    } catch {
+      notify('err', 'کپی خودکار انجام نشد.');
+    }
+  };
+
   if (!authReady) {
     return (
       <div className="py-20 flex items-center justify-center gap-2 text-sm text-zinc-500">
@@ -180,56 +332,184 @@ export function AdminPanel({
 
   if (!user) {
     return (
-      <section className="animate-page-in py-16 max-w-md mx-auto text-center space-y-6">
-        <div className="w-12 h-12 rounded-2xl bg-violet-600/15 text-violet-500 mx-auto inline-flex items-center justify-center">
-          <ShieldCheck className="w-6 h-6" />
-        </div>
-        <div className="space-y-2">
-          <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">پنل مدیریت پورتفولیو</h1>
+      <section className="animate-page-in py-14 max-w-md mx-auto space-y-6">
+        <div className="text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-violet-600/15 text-violet-500 mx-auto inline-flex items-center justify-center">
+            <KeyRound className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">ورود به پنل مدیریت</h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            برای ویرایش اطلاعات «درباره من»، مدیریت پروژه‌ها، مهارت‌ها و مشاهده‌ی صندوق پیام‌ها با حساب مدیر گوگل وارد شوید.
+            برای ویرایش محتوای سایت و مشاهده پیام‌ها، با ایمیل و رمز عبور شخصی مدیر وارد شوید.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={authBusy}
-          onClick={async () => {
-            setAuthBusy(true);
-            try {
-              await signInAdminWithGoogle();
-            } catch {
-              notify('err', 'ورود با گوگل لغو شد یا با خطا مواجه شد.');
-            } finally {
-              setAuthBusy(false);
-            }
-          }}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-violet-600 hover:bg-violet-500 text-white transition-colors w-full"
+
+        <form
+          onSubmit={handlePasswordLogin}
+          className="p-5 sm:p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111114] space-y-4 shadow-sm"
         >
-          {authBusy && <Loader2 className="w-4 h-4 animate-spin" />}
-          ورود با حساب گوگل
-        </button>
+          <div>
+            <label htmlFor="admin-email" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+              ایمیل مدیر
+            </label>
+            <input
+              id="admin-email"
+              type="email"
+              dir="ltr"
+              required
+              autoComplete="username"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              className="w-full px-3.5 py-2.5 text-sm font-latin rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="admin-password" className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+              رمز عبور شخصی
+            </label>
+            <div className="relative">
+              <input
+                id="admin-password"
+                type={showPassword ? 'text' : 'password'}
+                dir="ltr"
+                required
+                minLength={6}
+                autoComplete="current-password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="••••••••••••"
+                className="w-full pl-10 pr-3.5 py-2.5 text-sm font-latin rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-violet-500/50"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'مخفی کردن رمز' : 'نمایش رمز'}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={authBusy}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white transition-colors w-full"
+          >
+            {authBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+            ورود امن به پنل
+          </button>
+
+          <div className="flex items-center justify-between pt-1 text-xs">
+            <button
+              type="button"
+              disabled={resetBusy}
+              onClick={handlePasswordReset}
+              className="text-violet-600 dark:text-violet-400 hover:underline disabled:opacity-50"
+            >
+              {resetBusy ? 'در حال ارسال...' : 'فراموشی رمز عبور؟'}
+            </button>
+            <span className="text-zinc-500">نشست محدود به همین تب</span>
+          </div>
+        </form>
+
         {feedback && (
-          <p className="text-xs text-rose-500">{feedback.text}</p>
+          <p
+            role="status"
+            className={`text-xs text-center ${
+              feedback.type === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+            }`}
+          >
+            {feedback.text}
+          </p>
         )}
       </section>
     );
   }
 
+  if (checkingRegistry) {
+    return (
+      <div className="py-20 flex items-center justify-center gap-2 text-sm text-zinc-500">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        در حال بررسی سطح دسترسی مدیر...
+      </div>
+    );
+  }
+
   if (!isAdmin) {
     return (
-      <section className="animate-page-in py-16 max-w-md mx-auto text-center space-y-5">
-        <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">دسترسی محدود شده</h1>
+      <section className="animate-page-in py-14 max-w-md mx-auto text-center space-y-5">
+        <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-500 mx-auto inline-flex items-center justify-center">
+          <ShieldCheck className="w-6 h-6" />
+        </div>
+        <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">تأیید نهایی دسترسی مدیر</h1>
         <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-          حساب <span className="font-latin font-medium">{user.email}</span> دسترسی مدیریت ندارد. لطفاً با حساب مالک سایت وارد شوید.
+          حساب <span className="font-latin font-medium">{user.email}</span> وارد شد، اما برای امنیت بیشتر باید ایمیل آن تأیید شده باشد یا شناسه‌ی زیر در کالکشن{' '}
+          <code className="font-latin text-xs px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800">admins</code> در Firestore ثبت شود.
         </p>
-        <button
-          type="button"
-          onClick={() => signOutAdmin()}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900"
-        >
-          <LogOut className="w-4 h-4" />
-          خروج از حساب
-        </button>
+
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111114] text-left" dir="ltr">
+          <code className="text-xs font-latin text-zinc-700 dark:text-zinc-300 truncate">{user.uid}</code>
+          <button
+            type="button"
+            onClick={handleCopyUid}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-md bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 shrink-0"
+          >
+            {copiedUid ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedUid ? 'کپی شد' : 'کپی UID'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {!user.emailVerified && (
+            <button
+              type="button"
+              disabled={verifyingEmail}
+              onClick={async () => {
+                setVerifyingEmail(true);
+                try {
+                  await sendAdminVerificationEmail();
+                  notify('ok', 'ایمیل تأیید ارسال شد. پس از کلیک روی لینک داخل ایمیل، دکمه «بررسی مجدد» را بزنید.');
+                } catch {
+                  notify('err', 'ارسال ایمیل تأیید ناموفق بود.');
+                } finally {
+                  setVerifyingEmail(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-60"
+            >
+              {verifyingEmail ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
+              ارسال ایمیل تأیید
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRecheckAccess}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+          >
+            بررسی مجدد دسترسی
+          </button>
+
+          <button
+            type="button"
+            onClick={() => signOutAdmin()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+          >
+            <LogOut className="w-4 h-4" />
+            خروج
+          </button>
+        </div>
+
+        {feedback && (
+          <p
+            className={`text-xs ${
+              feedback.type === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+            }`}
+          >
+            {feedback.text}
+          </p>
+        )}
       </section>
     );
   }

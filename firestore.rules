@@ -28,8 +28,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email.lower() == 'hrn.master21@gmail.com' ||
+      return isSignedIn() && (
+        (isVerified() && request.auth.token.email.lower() == 'hrn.master21@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -170,7 +170,7 @@ service cloud.firestore {
 
     // Admin registry (read-only by self or admin; managed via Firebase Console)
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
       allow write: if false;
     }
 

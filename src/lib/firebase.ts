@@ -1,21 +1,26 @@
 import { initializeApp } from 'firebase/app';
 import {
-  GoogleAuthProvider,
+  browserSessionPersistence,
   getAuth,
   onAuthStateChanged,
-  signInWithPopup,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  setPersistence,
+  signInWithEmailAndPassword,
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+// Keep admin sessions scoped to the active browser tab for stronger security
+setPersistence(auth, browserSessionPersistence).catch(() => {
+  // ignore in restricted environments that disallow session persistence
+});
 
 export enum OperationType {
   CREATE = 'create',
@@ -81,9 +86,28 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-export async function signInAdminWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+export async function signInAdminWithPassword(email: string, password: string): Promise<User> {
+  await setPersistence(auth, browserSessionPersistence);
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
   return result.user;
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function sendAdminVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) throw new Error('No signed-in user');
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function checkAdminRegistry(uid: string): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'admins', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
 }
 
 export async function signOutAdmin(): Promise<void> {

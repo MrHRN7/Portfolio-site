@@ -14,16 +14,20 @@
 4. *(اختیاری)* در بخش **Environment Variables** متغیر `GITHUB_TOKEN` را اضافه کنید تا سقف درخواست آمار گیت‌هاب در `/api/github-stats` افزایش یابد.
 5. روی **Deploy** کلیک کنید.
 
-## تنظیم مهم برای ورود ادمین (Firebase Authentication)
+## راه‌اندازی ورود امن با رمز شخصی در پنل مدیریت (Firebase Email/Password)
 
-بعد از دیپلوی، دامنه جدید ورسل (مثل `your-project.vercel.app`) را در کنسول Firebase اضافه کنید تا ورود با Google در پنل مدیریت بدون خطا کار کند:
+برای اینکه پنل مدیریت بدون حساب گوگل و با امنیت واقعی سمت سرور کار کند:
 
-**Firebase Console → Authentication → Settings → Authorized domains → Add domain**
+1. وارد **Firebase Console** شوید و به مسیر **Authentication → Sign-in method** بروید.
+2. گزینه **Email/Password** را فعال (Enable) کنید (گزینه Email link را خاموش نگه دارید).
+3. در تب **Users**، روی **Add user** بزنید و ایمیل مدیر (`hrn.master21@gmail.com`) را همراه با یک **رمز عبور قوی** بسازید.
+4. *(توصیه‌شده برای حداکثر امنیت)* **User UID** کاربر ساخته‌شده را کپی کنید و در **Firestore Database** یک داکیومنت با شناسه همان UID در کالکشن `admins` بسازید (مثلاً فیلد `role: "admin"`). یا روی دکمه **ارسال ایمیل تأیید** داخل پنل بزنید و ایمیل را تأیید کنید.
+5. *(تنظیم امنیتی پیشنهادی)* از بخش **Authentication → Settings → User actions** گزینه **Enable create (sign-up)** را غیرفعال کنید تا هیچ‌کس دیگری نتواند حساب جدید بسازد.
 
 ## ساختار کلیدی
 
 - `api/index.ts`: بک‌اند Express (سازگار با Vercel Serverless Functions)
 - `server.ts`: اجرای محلی/سرور Node.js با استفاده مجدد از `api/index.ts`
 - `vercel.json`: تنظیمات مسیرها (`rewrites`)، هدرهای امنیتی و کش فایل‌های ثابت
-- `firestore.rules`: قوانین امنیتی سخت‌گیرانه Firestore
+- `firestore.rules`: قوانین امنیتی سخت‌گیرانه Firestore (همراه با تأیید مدیر مبتنی بر UID یا ایمیل تأییدشده)
 - `public/assets/aistudio/`: فایل صوتی پخش‌کننده موسیقی که مستقیم از CDN ورسل سرو می‌شود
