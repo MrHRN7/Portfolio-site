@@ -108,11 +108,134 @@ export interface LoadedPortfolioContent {
   failedKeys: string[];
 }
 
+interface PortfolioApiResponse {
+  ok?: boolean;
+  hasProfile?: boolean;
+  hasStats?: boolean;
+  failedKeys?: string[];
+  profile?: ProfileData | null;
+  projects?: ProjectItem[] | null;
+  skills?: SkillItem[] | null;
+  experiences?: ExperienceItem[] | null;
+  education?: EducationItem[] | null;
+  stats?: PublicStatsData | null;
+}
+
+async function withWriteTimeout<T>(promise: Promise<T>, ms = 12000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('write-timeout: firestore write did not receive server confirmation'));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchPortfolioFromServerProxy(): Promise<PortfolioApiResponse | null> {
+  try {
+    const resp = await fetch(`/api/portfolio?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as PortfolioApiResponse;
+    return json?.ok ? json : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadPortfolioContent(options?: {
   forceServer?: boolean;
 }): Promise<LoadedPortfolioContent> {
   const forceServer = Boolean(options?.forceServer);
 
+  // 1) Primary path: same-origin Express/Vercel proxy (/api/portfolio).
+  // Bypasses Opera/Brave tracker blockers, flaky WebChannel, and regional blocks on firestore.googleapis.com.
+  const proxyData = await fetchPortfolioFromServerProxy();
+  if (proxyData && (!proxyData.failedKeys || proxyData.failedKeys.length === 0)) {
+    const hasProfile = Boolean(proxyData.hasProfile && proxyData.profile);
+    const hasStats = Boolean(proxyData.hasStats && proxyData.stats);
+    const isFullySeeded = Boolean(hasProfile && hasStats);
+
+    const profile: ProfileData = hasProfile
+      ? {
+          ...proxyData.profile!,
+          aboutParagraphs:
+            Array.isArray(proxyData.profile!.aboutParagraphs) &&
+            proxyData.profile!.aboutParagraphs.length > 0
+              ? proxyData.profile!.aboutParagraphs
+              : DEFAULT_PROFILE.aboutParagraphs,
+          updatedAt: formatTimestamp(proxyData.profile!.updatedAt),
+        }
+      : DEFAULT_PROFILE;
+
+    const projects: ProjectItem[] = Array.isArray(proxyData.projects)
+      ? proxyData.projects.length > 0
+        ? proxyData.projects.map((p) => ({
+            ...p,
+            techStack: Array.isArray(p.techStack) ? p.techStack : ['Web'],
+            updatedAt: formatTimestamp(p.updatedAt),
+          }))
+        : isFullySeeded
+          ? []
+          : DEFAULT_PROJECTS
+      : DEFAULT_PROJECTS;
+
+    const skills: SkillItem[] = Array.isArray(proxyData.skills)
+      ? proxyData.skills.length > 0
+        ? proxyData.skills
+        : isFullySeeded
+          ? []
+          : DEFAULT_SKILLS
+      : DEFAULT_SKILLS;
+
+    const experiences: ExperienceItem[] = Array.isArray(proxyData.experiences)
+      ? proxyData.experiences.length > 0
+        ? proxyData.experiences
+        : isFullySeeded
+          ? []
+          : DEFAULT_EXPERIENCES
+      : DEFAULT_EXPERIENCES;
+
+    const education: EducationItem[] = Array.isArray(proxyData.education)
+      ? proxyData.education.length > 0
+        ? proxyData.education
+        : isFullySeeded
+          ? []
+          : DEFAULT_EDUCATION
+      : DEFAULT_EDUCATION;
+
+    const stats: PublicStatsData = hasStats
+      ? {
+          totalVisits: Number(proxyData.stats!.totalVisits || 0),
+          profileLikes: Number(proxyData.stats!.profileLikes || 0),
+          resumeDownloads: Number(proxyData.stats!.resumeDownloads || 0),
+          updatedAt: formatTimestamp(proxyData.stats!.updatedAt),
+        }
+      : DEFAULT_STATS;
+
+    return {
+      profile,
+      projects,
+      skills,
+      experiences,
+      education,
+      stats,
+      seeded: hasProfile,
+      hadError: false,
+      failedKeys: [],
+    };
+  }
+
+  // 2) Fallback path: direct Firebase Web SDK (used if proxy is unreachable or partially failed)
   const readDocSafe = async (ref: DocumentReference<DocumentData>) => {
     if (forceServer) {
       try {
@@ -288,7 +411,7 @@ export async function saveProfile(profile: ProfileData): Promise<void> {
       resumeUrl: sanitizeExternalUrl(profile.resumeUrl).slice(0, 400),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'profile', 'main'), payload);
+    await withWriteTimeout(setDoc(doc(db, 'profile', 'main'), payload));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -316,7 +439,7 @@ export async function saveProject(project: ProjectItem): Promise<string> {
       sortOrder: Math.max(0, Math.min(10000, Number(project.sortOrder) || 0)),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'projects', id), payload);
+    await withWriteTimeout(setDoc(doc(db, 'projects', id), payload));
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -326,7 +449,7 @@ export async function saveProject(project: ProjectItem): Promise<string> {
 export async function deleteProject(id: string): Promise<void> {
   const path = `projects/${id}`;
   try {
-    await deleteDoc(doc(db, 'projects', id));
+    await withWriteTimeout(deleteDoc(doc(db, 'projects', id)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -336,13 +459,15 @@ export async function saveSkill(skill: SkillItem): Promise<string> {
   const id = sanitizeId(skill.id || skill.name, 'sk');
   const path = `skills/${id}`;
   try {
-    await setDoc(doc(db, 'skills', id), {
-      name: skill.name.trim().slice(0, 80),
-      category: skill.category,
-      proficiency: Math.max(1, Math.min(100, Number(skill.proficiency) || 80)),
-      note: (skill.note || '').trim().slice(0, 160),
-      sortOrder: Math.max(0, Math.min(10000, Number(skill.sortOrder) || 0)),
-    });
+    await withWriteTimeout(
+      setDoc(doc(db, 'skills', id), {
+        name: skill.name.trim().slice(0, 80),
+        category: skill.category,
+        proficiency: Math.max(1, Math.min(100, Number(skill.proficiency) || 80)),
+        note: (skill.note || '').trim().slice(0, 160),
+        sortOrder: Math.max(0, Math.min(10000, Number(skill.sortOrder) || 0)),
+      })
+    );
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -351,7 +476,7 @@ export async function saveSkill(skill: SkillItem): Promise<string> {
 
 export async function deleteSkill(id: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'skills', id));
+    await withWriteTimeout(deleteDoc(doc(db, 'skills', id)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `skills/${id}`);
   }
@@ -360,16 +485,18 @@ export async function deleteSkill(id: string): Promise<void> {
 export async function saveExperience(item: ExperienceItem): Promise<string> {
   const id = sanitizeId(item.id || `${item.company}-${item.role}`, 'exp');
   try {
-    await setDoc(doc(db, 'experiences', id), {
-      role: item.role.trim().slice(0, 120),
-      company: item.company.trim().slice(0, 120),
-      period: item.period.trim().slice(0, 80),
-      location: (item.location || '').trim().slice(0, 120),
-      description: item.description.trim().slice(0, 1200),
-      highlights: item.highlights.map((h) => h.trim().slice(0, 300)).filter(Boolean).slice(0, 10),
-      current: Boolean(item.current),
-      sortOrder: Math.max(0, Math.min(10000, Number(item.sortOrder) || 0)),
-    });
+    await withWriteTimeout(
+      setDoc(doc(db, 'experiences', id), {
+        role: item.role.trim().slice(0, 120),
+        company: item.company.trim().slice(0, 120),
+        period: item.period.trim().slice(0, 80),
+        location: (item.location || '').trim().slice(0, 120),
+        description: item.description.trim().slice(0, 1200),
+        highlights: item.highlights.map((h) => h.trim().slice(0, 300)).filter(Boolean).slice(0, 10),
+        current: Boolean(item.current),
+        sortOrder: Math.max(0, Math.min(10000, Number(item.sortOrder) || 0)),
+      })
+    );
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `experiences/${id}`);
@@ -378,7 +505,7 @@ export async function saveExperience(item: ExperienceItem): Promise<string> {
 
 export async function deleteExperience(id: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'experiences', id));
+    await withWriteTimeout(deleteDoc(doc(db, 'experiences', id)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `experiences/${id}`);
   }
@@ -387,14 +514,16 @@ export async function deleteExperience(id: string): Promise<void> {
 export async function saveEducation(item: EducationItem): Promise<string> {
   const id = sanitizeId(item.id || `${item.degree}-${item.institution}`, 'edu');
   try {
-    await setDoc(doc(db, 'education', id), {
-      degree: item.degree.trim().slice(0, 140),
-      institution: item.institution.trim().slice(0, 140),
-      field: (item.field || '').trim().slice(0, 120),
-      period: item.period.trim().slice(0, 80),
-      description: (item.description || '').trim().slice(0, 800),
-      sortOrder: Math.max(0, Math.min(10000, Number(item.sortOrder) || 0)),
-    });
+    await withWriteTimeout(
+      setDoc(doc(db, 'education', id), {
+        degree: item.degree.trim().slice(0, 140),
+        institution: item.institution.trim().slice(0, 140),
+        field: (item.field || '').trim().slice(0, 120),
+        period: item.period.trim().slice(0, 80),
+        description: (item.description || '').trim().slice(0, 800),
+        sortOrder: Math.max(0, Math.min(10000, Number(item.sortOrder) || 0)),
+      })
+    );
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `education/${id}`);
@@ -403,7 +532,7 @@ export async function saveEducation(item: EducationItem): Promise<string> {
 
 export async function deleteEducation(id: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'education', id));
+    await withWriteTimeout(deleteDoc(doc(db, 'education', id)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `education/${id}`);
   }
@@ -438,14 +567,16 @@ export async function submitContactMessage(input: {
       : Math.random().toString(36).slice(2, 10);
   const id = `msg-${Date.now().toString(36)}-${randomPart}`;
   try {
-    await setDoc(doc(db, 'messages', id), {
-      senderName: data.sanitized.senderName,
-      senderEmail: data.sanitized.senderEmail,
-      subject: data.sanitized.subject,
-      body: data.sanitized.body,
-      status: 'unread',
-      createdAt: serverTimestamp(),
-    });
+    await withWriteTimeout(
+      setDoc(doc(db, 'messages', id), {
+        senderName: data.sanitized.senderName,
+        senderEmail: data.sanitized.senderEmail,
+        subject: data.sanitized.subject,
+        body: data.sanitized.body,
+        status: 'unread',
+        createdAt: serverTimestamp(),
+      })
+    );
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `messages/${id}`);
@@ -468,7 +599,7 @@ export async function fetchAdminMessages(): Promise<MessageItem[]> {
 
 export async function updateMessageStatus(id: string, status: MessageStatus): Promise<void> {
   try {
-    await updateDoc(doc(db, 'messages', id), { status });
+    await withWriteTimeout(updateDoc(doc(db, 'messages', id), { status }));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `messages/${id}`);
   }
@@ -476,7 +607,7 @@ export async function updateMessageStatus(id: string, status: MessageStatus): Pr
 
 export async function deleteMessage(id: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'messages', id));
+    await withWriteTimeout(deleteDoc(doc(db, 'messages', id)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `messages/${id}`);
   }
@@ -484,11 +615,14 @@ export async function deleteMessage(id: string): Promise<void> {
 
 export async function seedDatabaseWithDefaults(): Promise<void> {
   try {
+    const existingProfile = await getDoc(doc(db, 'profile', 'main')).catch(() => null);
     const batch = writeBatch(db);
-    batch.set(doc(db, 'profile', 'main'), {
-      ...DEFAULT_PROFILE,
-      updatedAt: serverTimestamp(),
-    });
+    if (!existingProfile || !existingProfile.exists()) {
+      batch.set(doc(db, 'profile', 'main'), {
+        ...DEFAULT_PROFILE,
+        updatedAt: serverTimestamp(),
+      });
+    }
     batch.set(doc(db, 'stats', 'public'), {
       totalVisits: 1,
       profileLikes: 0,
@@ -514,7 +648,7 @@ export async function seedDatabaseWithDefaults(): Promise<void> {
       const { id, ...rest } = ed;
       batch.set(doc(db, 'education', id), rest);
     }
-    await batch.commit();
+    await withWriteTimeout(batch.commit());
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'batch-seed');
   }

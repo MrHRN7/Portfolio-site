@@ -1,7 +1,9 @@
 import dotenv from 'dotenv';
 import express, { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import fs from 'fs';
 import helmet from 'helmet';
+import path from 'path';
 import { z } from 'zod';
 
 dotenv.config();
@@ -235,6 +237,202 @@ app.get('/api/health', (_req: Request, res: Response) => {
     ok: true,
     service: 'portfolio-api',
     timestamp: new Date().toISOString(),
+  });
+});
+
+// Public Firestore REST proxy so all browsers (including Opera with tracker blockers or flaky WebChannel)
+// reliably receive the latest published portfolio content from the same origin without stale caching.
+interface FirestoreRestConfig {
+  projectId: string;
+  databaseId: string;
+}
+
+let cachedFirestoreConfig: FirestoreRestConfig | null = null;
+
+function getPublicFirestoreConfig(): FirestoreRestConfig | null {
+  if (cachedFirestoreConfig) return cachedFirestoreConfig;
+  const envProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const envDatabaseId = (process.env.FIREBASE_DATABASE_ID || '').trim();
+  if (envProjectId && envDatabaseId) {
+    cachedFirestoreConfig = { projectId: envProjectId, databaseId: envDatabaseId };
+    return cachedFirestoreConfig;
+  }
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+    if (parsed.projectId && parsed.firestoreDatabaseId) {
+      cachedFirestoreConfig = {
+        projectId: parsed.projectId,
+        databaseId: parsed.firestoreDatabaseId,
+      };
+      return cachedFirestoreConfig;
+    }
+  } catch {
+    // ignore missing config
+  }
+  return null;
+}
+
+interface FirestoreValue {
+  stringValue?: string;
+  integerValue?: string | number;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  nullValue?: null;
+  arrayValue?: { values?: FirestoreValue[] };
+  mapValue?: { fields?: Record<string, FirestoreValue> };
+}
+
+interface FirestoreRestDoc {
+  name?: string;
+  fields?: Record<string, FirestoreValue>;
+}
+
+function decodeFirestoreValue(value: FirestoreValue | undefined): unknown {
+  if (!value || typeof value !== 'object') return undefined;
+  if ('stringValue' in value) return value.stringValue ?? '';
+  if ('booleanValue' in value) return Boolean(value.booleanValue);
+  if ('integerValue' in value) return Number(value.integerValue ?? 0);
+  if ('doubleValue' in value) return Number(value.doubleValue ?? 0);
+  if ('timestampValue' in value) return value.timestampValue ?? undefined;
+  if ('nullValue' in value) return null;
+  if ('arrayValue' in value) {
+    return (value.arrayValue?.values || []).map((item) => decodeFirestoreValue(item));
+  }
+  if ('mapValue' in value) {
+    return decodeFirestoreFields(value.mapValue?.fields);
+  }
+  return undefined;
+}
+
+function decodeFirestoreFields(fields?: Record<string, FirestoreValue>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields) return out;
+  for (const [key, val] of Object.entries(fields)) {
+    const decoded = decodeFirestoreValue(val);
+    if (decoded !== undefined) {
+      out[key] = decoded;
+    }
+  }
+  return out;
+}
+
+function extractDocId(name?: string): string {
+  if (!name) return '';
+  const idx = name.lastIndexOf('/');
+  return idx >= 0 ? name.slice(idx + 1) : name;
+}
+
+async function fetchPublicFirestoreDoc(
+  baseUrl: string,
+  docPath: string
+): Promise<{ ok: true; exists: boolean; data: Record<string, unknown> | null } | { ok: false }> {
+  try {
+    const resp = await fetch(`${baseUrl}/documents/${docPath}`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(7000),
+    });
+    if (resp.status === 404) {
+      return { ok: true, exists: false, data: null };
+    }
+    if (!resp.ok) {
+      return { ok: false };
+    }
+    const doc = (await resp.json()) as FirestoreRestDoc;
+    return {
+      ok: true,
+      exists: true,
+      data: decodeFirestoreFields(doc.fields),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function fetchPublicFirestoreCollection(
+  baseUrl: string,
+  collectionId: string,
+  maxDocs: number
+): Promise<{ ok: true; items: Array<Record<string, unknown>> } | { ok: false }> {
+  try {
+    const resp = await fetch(`${baseUrl}/documents:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          limit: maxDocs,
+        },
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!resp.ok) {
+      return { ok: false };
+    }
+    const rows = (await resp.json()) as Array<{ document?: FirestoreRestDoc }>;
+    const items: Array<Record<string, unknown>> = rows
+      .filter((row): row is { document: FirestoreRestDoc } => Boolean(row.document?.fields))
+      .map((row) => ({
+        id: extractDocId(row.document.name),
+        ...decodeFirestoreFields(row.document.fields),
+      }));
+    items.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+    return { ok: true, items };
+  } catch {
+    return { ok: false };
+  }
+}
+
+app.get('/api/portfolio', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  const cfg = getPublicFirestoreConfig();
+  if (!cfg) {
+    res.status(500).json({ ok: false, error: 'پیکربندی دیتابیس یافت نشد.' });
+    return;
+  }
+
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}`;
+
+  const [profileRes, projectsRes, skillsRes, expRes, eduRes, statsRes] = await Promise.all([
+    fetchPublicFirestoreDoc(baseUrl, 'profile/main'),
+    fetchPublicFirestoreCollection(baseUrl, 'projects', 30),
+    fetchPublicFirestoreCollection(baseUrl, 'skills', 60),
+    fetchPublicFirestoreCollection(baseUrl, 'experiences', 20),
+    fetchPublicFirestoreCollection(baseUrl, 'education', 15),
+    fetchPublicFirestoreDoc(baseUrl, 'stats/public'),
+  ]);
+
+  const failedKeys: string[] = [];
+  if (!profileRes.ok) failedKeys.push('profile');
+  if (!projectsRes.ok) failedKeys.push('projects');
+  if (!skillsRes.ok) failedKeys.push('skills');
+  if (!expRes.ok) failedKeys.push('experiences');
+  if (!eduRes.ok) failedKeys.push('education');
+  if (!statsRes.ok) failedKeys.push('stats');
+
+  if (failedKeys.length === 6) {
+    res.status(502).json({ ok: false, error: 'دریافت اطلاعات از دیتابیس ناموفق بود.' });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    hasProfile: profileRes.ok ? profileRes.exists : false,
+    hasStats: statsRes.ok ? statsRes.exists : false,
+    failedKeys,
+    profile: profileRes.ok && profileRes.exists ? profileRes.data : null,
+    projects: projectsRes.ok ? projectsRes.items : null,
+    skills: skillsRes.ok ? skillsRes.items : null,
+    experiences: expRes.ok ? expRes.items : null,
+    education: eduRes.ok ? eduRes.items : null,
+    stats: statsRes.ok && statsRes.exists ? statsRes.data : null,
+    fetchedAt: new Date().toISOString(),
   });
 });
 

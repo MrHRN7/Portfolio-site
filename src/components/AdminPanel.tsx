@@ -223,6 +223,9 @@ export function AdminPanel({
     ) {
       return `${fallback} ارتباط با سرور دیتابیس برقرار نشد. اینترنت یا VPN/فیلترشکن را بررسی کرده و دوباره امتحان کنید.`;
     }
+    if (lower.includes('write-timeout')) {
+      return `${fallback} پاسخ از سرور دیتابیس دریافت نشد. ممکن است مسدودکننده تبلیغات یا ردیاب مرورگر (مثل Opera) یا VPN/اینترنت ارتباط با Firebase را مسدود کرده باشد.`;
+    }
     if (lower.includes('deadline-exceeded') || lower.includes('timeout')) {
       return `${fallback} زمان پاسخ‌گویی سرور به پایان رسید. دوباره تلاش کنید.`;
     }
