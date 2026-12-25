@@ -2,7 +2,14 @@ node_modules/
 build/
 dist/
 coverage/
+.vercel/
+.aistudio/
 .DS_Store
 *.log
 .env*
 !.env.example
+
+# Unreferenced design/reference attachments kept out of GitHub/Vercel deploys
+public/assets/aistudio/Screenrecorder-2026-12-25-08-42-18-531_88f315ac.mp4
+public/assets/aistudio/Screenshot_2026-12-25-07-35-43-756_com.opera.browser_13ff402e.jpg
+public/assets/aistudio/Screenshot_2026-12-25-07-35-48-676_com.opera.browser_b2de3021.jpg
