@@ -34,6 +34,7 @@ export function MusicPlayer({ open, playing, onPlayStateChange, onClose }: Music
 
     if (playing) {
       setErrorMsg(null);
+      if (!audio.paused) return;
       const promise = audio.play();
       if (promise && typeof promise.catch === 'function') {
         promise.catch((err: unknown) => {

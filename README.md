@@ -14,15 +14,11 @@
 4. *(اختیاری)* در بخش **Environment Variables** متغیر `GITHUB_TOKEN` را اضافه کنید تا سقف درخواست آمار گیت‌هاب در `/api/github-stats` افزایش یابد.
 5. روی **Deploy** کلیک کنید.
 
-## راه‌اندازی ورود امن با رمز شخصی در پنل مدیریت (Firebase Email/Password)
+## راه‌اندازی ورود به پنل مدیریت با حساب گوگل (Firebase Google Auth)
 
-برای اینکه پنل مدیریت بدون حساب گوگل و با امنیت واقعی سمت سرور کار کند:
-
-1. وارد **Firebase Console** شوید و به مسیر **Authentication → Sign-in method** بروید.
-2. گزینه **Email/Password** را فعال (Enable) کنید (گزینه Email link را خاموش نگه دارید).
-3. در تب **Users**، روی **Add user** بزنید و ایمیل مدیر (`hrn.master21@gmail.com`) را همراه با یک **رمز عبور قوی** بسازید.
-4. *(توصیه‌شده برای حداکثر امنیت)* **User UID** کاربر ساخته‌شده را کپی کنید و در **Firestore Database** یک داکیومنت با شناسه همان UID در کالکشن `admins` بسازید (مثلاً فیلد `role: "admin"`). یا روی دکمه **ارسال ایمیل تأیید** داخل پنل بزنید و ایمیل را تأیید کنید.
-5. *(تنظیم امنیتی پیشنهادی)* از بخش **Authentication → Settings → User actions** گزینه **Enable create (sign-up)** را غیرفعال کنید تا هیچ‌کس دیگری نتواند حساب جدید بسازد.
+1. وارد **Firebase Console** شوید و در مسیر **Authentication → Sign-in method** مطمئن شوید گزینه **Google** فعال است.
+2. پس از دیپلوی روی Vercel، دامنه سایت (مثلاً `your-app.vercel.app`) را در مسیر **Authentication → Settings → Authorized domains** اضافه کنید تا پنجره ورود گوگل مجاز شود.
+3. ایمیل مدیر پیش‌فرض `hrn.master21@gmail.com` است. در صورت نیاز به افزودن مدیر دیگر، **User UID** آن حساب را در کالکشن `admins` در Firestore ثبت کنید.
 
 ## ساختار کلیدی
 

@@ -382,8 +382,6 @@ export function AdminPanel({
           <span>{authBusy ? 'در حال اتصال به گوگل...' : 'ورود با حساب گوگل'}</span>
         </button>
 
-        <p className="text-xs text-zinc-500">نشست مدیریت فقط تا زمان بسته شدن همین تب فعال است.</p>
-
         {feedback && (
           <p
             role="status"

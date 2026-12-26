@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowUpLeft,
+  ArrowUpRight,
   Check,
   Code2,
   Copy,
@@ -234,11 +235,16 @@ export function ProjectsPage({
 
   useEffect(() => {
     if (!activeProject) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setActiveProject(null);
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [activeProject]);
 
   const categories = useMemo(() => {
@@ -285,8 +291,16 @@ export function ProjectsPage({
         {filtered.map((project) => (
           <article
             key={project.id}
+            role="button"
+            tabIndex={0}
             onClick={() => setActiveProject(project)}
-            className="group cursor-pointer rounded-2xl border border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-[#111114] overflow-hidden hover:border-violet-500/50 transition-colors flex flex-col"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActiveProject(project);
+              }
+            }}
+            className="group cursor-pointer rounded-2xl border border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-[#111114] overflow-hidden hover:border-violet-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 transition-colors flex flex-col"
           >
             <div className="relative aspect-[16/9] bg-zinc-900 overflow-hidden">
               {sanitizeUrl(project.imageUrl) ? (
@@ -500,7 +514,9 @@ export function SkillsPage({ skills }: { skills: SkillItem[] }) {
             </div>
 
             {skill.note && (
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 font-latin">{skill.note}</p>
+              <p dir="auto" className="text-xs text-zinc-500 dark:text-zinc-400">
+                {skill.note}
+              </p>
             )}
           </div>
         ))}
@@ -669,10 +685,14 @@ export function ContactPage({ profile }: { profile: ProfileData }) {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              <label
+                htmlFor="contact-name"
+                className="text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+              >
                 نام و نام خانوادگی
               </label>
               <input
+                id="contact-name"
                 type="text"
                 required
                 minLength={2}
@@ -685,10 +705,14 @@ export function ContactPage({ profile }: { profile: ProfileData }) {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              <label
+                htmlFor="contact-email"
+                className="text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+              >
                 ایمیل
               </label>
               <input
+                id="contact-email"
                 type="email"
                 required
                 maxLength={160}
@@ -702,8 +726,14 @@ export function ContactPage({ profile }: { profile: ProfileData }) {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">موضوع</label>
+            <label
+              htmlFor="contact-subject"
+              className="text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+            >
+              موضوع
+            </label>
             <input
+              id="contact-subject"
               type="text"
               required
               minLength={2}
@@ -716,8 +746,14 @@ export function ContactPage({ profile }: { profile: ProfileData }) {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">متن پیام</label>
+            <label
+              htmlFor="contact-body"
+              className="text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+            >
+              متن پیام
+            </label>
             <textarea
+              id="contact-body"
               required
               minLength={5}
               maxLength={3000}
@@ -998,35 +1034,51 @@ export function StatsPage({
 
             {gh.topRepos.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {gh.topRepos.map((repo) => (
-                  <a
-                    key={repo.name}
-                    href={sanitizeExternalUrl(repo.html_url)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-4 hover:border-violet-500/50 transition-colors space-y-2"
-                    dir="ltr"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm font-latin text-zinc-900 dark:text-white truncate">
-                        {repo.name}
-                      </span>
-                      <ArrowUpLeft className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                {gh.topRepos.map((repo) => {
+                  const safeRepoUrl = sanitizeExternalUrl(repo.html_url);
+                  const content = (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm font-latin text-zinc-900 dark:text-white truncate">
+                          {repo.name}
+                        </span>
+                        {safeRepoUrl && <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />}
+                      </div>
+                      {repo.description && (
+                        <p className="text-xs text-zinc-500 line-clamp-2">{repo.description}</p>
+                      )}
+                      <div className="flex items-center gap-4 text-xs text-zinc-500 font-mono-num pt-1">
+                        {repo.language && <span className="font-latin">{repo.language}</span>}
+                        <span className="inline-flex items-center gap-1">
+                          <Star className="w-3 h-3" /> {repo.stargazers_count}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <GitFork className="w-3 h-3" /> {repo.forks_count}
+                        </span>
+                      </div>
+                    </>
+                  );
+                  return safeRepoUrl ? (
+                    <a
+                      key={repo.name}
+                      href={safeRepoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-4 hover:border-violet-500/50 transition-colors space-y-2"
+                      dir="ltr"
+                    >
+                      {content}
+                    </a>
+                  ) : (
+                    <div
+                      key={repo.name}
+                      className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-4 space-y-2"
+                      dir="ltr"
+                    >
+                      {content}
                     </div>
-                    {repo.description && (
-                      <p className="text-xs text-zinc-500 line-clamp-2">{repo.description}</p>
-                    )}
-                    <div className="flex items-center gap-4 text-xs text-zinc-500 font-mono-num pt-1">
-                      {repo.language && <span className="font-latin">{repo.language}</span>}
-                      <span className="inline-flex items-center gap-1">
-                        <Star className="w-3 h-3" /> {repo.stargazers_count}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <GitFork className="w-3 h-3" /> {repo.forks_count}
-                      </span>
-                    </div>
-                  </a>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

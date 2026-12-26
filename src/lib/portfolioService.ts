@@ -104,8 +104,116 @@ export interface LoadedPortfolioContent {
   education: EducationItem[];
   stats: PublicStatsData;
   seeded: boolean;
+  hasStats: boolean;
   hadError: boolean;
   failedKeys: string[];
+}
+
+const PORTFOLIO_CACHE_KEY = 'hrn-portfolio-cache-v1';
+
+export interface CachedPortfolioSnapshot {
+  profile: ProfileData;
+  projects: ProjectItem[];
+  skills: SkillItem[];
+  experiences: ExperienceItem[];
+  education: EducationItem[];
+  stats: PublicStatsData;
+  seeded: boolean;
+  hasStats: boolean;
+  cachedAt: number;
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+export function readCachedPortfolioSnapshot(): CachedPortfolioSnapshot | null {
+  try {
+    const raw = localStorage.getItem(PORTFOLIO_CACHE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+
+    const profile = parsed.profile;
+    const stats = parsed.stats;
+    if (
+      !isPlainObject(profile) ||
+      typeof profile.displayName !== 'string' ||
+      !profile.displayName ||
+      typeof profile.handle !== 'string' ||
+      !profile.handle ||
+      typeof profile.headline !== 'string' ||
+      typeof profile.shortBio !== 'string' ||
+      typeof profile.email !== 'string' ||
+      !Array.isArray(profile.aboutParagraphs)
+    ) {
+      localStorage.removeItem(PORTFOLIO_CACHE_KEY);
+      return null;
+    }
+
+    if (
+      !Array.isArray(parsed.projects) ||
+      !Array.isArray(parsed.skills) ||
+      !Array.isArray(parsed.experiences) ||
+      !Array.isArray(parsed.education)
+    ) {
+      localStorage.removeItem(PORTFOLIO_CACHE_KEY);
+      return null;
+    }
+
+    if (
+      !isPlainObject(stats) ||
+      typeof stats.totalVisits !== 'number' ||
+      !Number.isFinite(stats.totalVisits) ||
+      typeof stats.profileLikes !== 'number' ||
+      !Number.isFinite(stats.profileLikes) ||
+      typeof stats.resumeDownloads !== 'number' ||
+      !Number.isFinite(stats.resumeDownloads)
+    ) {
+      localStorage.removeItem(PORTFOLIO_CACHE_KEY);
+      return null;
+    }
+
+    return {
+      profile: profile as unknown as ProfileData,
+      projects: parsed.projects as ProjectItem[],
+      skills: parsed.skills as SkillItem[],
+      experiences: parsed.experiences as ExperienceItem[],
+      education: parsed.education as EducationItem[],
+      stats: stats as unknown as PublicStatsData,
+      seeded: Boolean(parsed.seeded),
+      hasStats: Boolean(parsed.hasStats),
+      cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedPortfolioSnapshot(data: LoadedPortfolioContent): void {
+  try {
+    const failed = new Set(data.failedKeys);
+    const prev = readCachedPortfolioSnapshot();
+    if (!prev && failed.size === 6) return;
+
+    const snapshot: CachedPortfolioSnapshot = {
+      profile: !failed.has('profile') ? data.profile : prev?.profile ?? data.profile,
+      projects: !failed.has('projects') ? data.projects : prev?.projects ?? data.projects,
+      skills: !failed.has('skills') ? data.skills : prev?.skills ?? data.skills,
+      experiences: !failed.has('experiences')
+        ? data.experiences
+        : prev?.experiences ?? data.experiences,
+      education: !failed.has('education') ? data.education : prev?.education ?? data.education,
+      stats: !failed.has('stats') ? data.stats : prev?.stats ?? data.stats,
+      seeded: !failed.has('profile') ? data.seeded : prev?.seeded ?? data.seeded,
+      hasStats: !failed.has('stats') ? data.hasStats : prev?.hasStats ?? data.hasStats,
+      cachedAt: Date.now(),
+    };
+
+    localStorage.setItem(PORTFOLIO_CACHE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
 }
 
 interface PortfolioApiResponse {
@@ -160,7 +268,8 @@ export async function loadPortfolioContent(options?: {
   // 1) Primary path: same-origin Express/Vercel proxy (/api/portfolio).
   // Bypasses Opera/Brave tracker blockers, flaky WebChannel, and regional blocks on firestore.googleapis.com.
   const proxyData = await fetchPortfolioFromServerProxy();
-  if (proxyData && (!proxyData.failedKeys || proxyData.failedKeys.length === 0)) {
+  if (proxyData) {
+    const proxyFailed = new Set(proxyData.failedKeys || []);
     const hasProfile = Boolean(proxyData.hasProfile && proxyData.profile);
     const hasStats = Boolean(proxyData.hasStats && proxyData.stats);
     const isFullySeeded = Boolean(hasProfile && hasStats);
@@ -222,17 +331,20 @@ export async function loadPortfolioContent(options?: {
         }
       : DEFAULT_STATS;
 
-    return {
-      profile,
-      projects,
-      skills,
-      experiences,
-      education,
-      stats,
-      seeded: hasProfile,
-      hadError: false,
-      failedKeys: [],
-    };
+    if (proxyFailed.size === 0 || !forceServer) {
+      return {
+        profile,
+        projects,
+        skills,
+        experiences,
+        education,
+        stats,
+        seeded: hasProfile,
+        hasStats,
+        hadError: proxyFailed.size > 0,
+        failedKeys: Array.from(proxyFailed),
+      };
+    }
   }
 
   // 2) Fallback path: direct Firebase Web SDK (used if proxy is unreachable or partially failed)
@@ -367,6 +479,7 @@ export async function loadPortfolioContent(options?: {
     education,
     stats,
     seeded: hasProfile,
+    hasStats: Boolean(statsSnap && statsSnap.exists()),
     hadError: failedKeys.length > 0,
     failedKeys,
   };
@@ -405,7 +518,11 @@ export async function saveProfile(profile: ProfileData): Promise<void> {
       })(),
       email: profile.email.trim().toLowerCase().slice(0, 160),
       location: (profile.location || '').trim().slice(0, 120),
-      githubUsername: (profile.githubUsername || '').trim().replace(/[^a-zA-Z0-9-]/g, '').replace(/^-+|-+$/g, '').slice(0, 39),
+      githubUsername: (profile.githubUsername || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9-]/g, '')
+        .slice(0, 39)
+        .replace(/^-+|-+$/g, ''),
       linkedinUrl: sanitizeExternalUrl(profile.linkedinUrl).slice(0, 300),
       telegramUrl: sanitizeExternalUrl(profile.telegramUrl).slice(0, 300),
       resumeUrl: sanitizeExternalUrl(profile.resumeUrl).slice(0, 400),

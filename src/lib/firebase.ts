@@ -1,10 +1,8 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
-  browserSessionPersistence,
   getAuth,
   onAuthStateChanged,
-  setPersistence,
   signInWithPopup,
   signOut,
   type User,
@@ -15,15 +13,13 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
   app,
-  { experimentalAutoDetectLongPolling: true },
+  {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 15 },
+  },
   firebaseConfig.firestoreDatabaseId
 );
 export const auth = getAuth(app);
-
-// Keep admin sessions scoped to the active browser tab for stronger security
-setPersistence(auth, browserSessionPersistence).catch(() => {
-  // ignore in restricted environments that disallow session persistence
-});
 
 export enum OperationType {
   CREATE = 'create',
@@ -77,20 +73,43 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+let connectionCheckPromise: Promise<boolean> | null = null;
+
+export function testConnection(): Promise<boolean> {
+  if (connectionCheckPromise) return connectionCheckPromise;
+  connectionCheckPromise = (async () => {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+        try {
+          const resp = await fetch(`/api/portfolio?t=${Date.now()}`, {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(5000),
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as { ok?: boolean };
+            if (data?.ok) {
+              console.warn(
+                'Direct Firestore connection timed out in this browser, but the server proxy reached Firestore successfully.'
+              );
+              return true;
+            }
+          }
+        } catch {
+          // Fall through to configuration error when both direct SDK and proxy fail
+        }
+        console.error('Please check your Firebase configuration.');
+      }
+      return false;
     }
-    return false;
-  }
+  })();
+  return connectionCheckPromise;
 }
 
 const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function signInAdminWithGoogle(): Promise<User> {
   return signInWithPopup(auth, googleProvider).then((result) => result.user);

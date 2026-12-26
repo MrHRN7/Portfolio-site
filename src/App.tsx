@@ -28,6 +28,8 @@ import {
   downloadResumeFromServer,
   incrementPublicStat,
   loadPortfolioContent,
+  readCachedPortfolioSnapshot,
+  writeCachedPortfolioSnapshot,
 } from './lib/portfolioService';
 import type {
   EducationItem,
@@ -72,13 +74,28 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
-  const [profile, setProfile] = useState<ProfileData>(DEFAULT_PROFILE);
-  const [projects, setProjects] = useState<ProjectItem[]>(DEFAULT_PROJECTS);
-  const [skills, setSkills] = useState<SkillItem[]>(DEFAULT_SKILLS);
-  const [experiences, setExperiences] = useState<ExperienceItem[]>(DEFAULT_EXPERIENCES);
-  const [education, setEducation] = useState<EducationItem[]>(DEFAULT_EDUCATION);
-  const [stats, setStats] = useState<PublicStatsData>(DEFAULT_STATS);
-  const [seeded, setSeeded] = useState(false);
+  const [initialSnapshot] = useState(() => readCachedPortfolioSnapshot());
+  const [contentReady, setContentReady] = useState<boolean>(() => Boolean(initialSnapshot));
+
+  const [profile, setProfile] = useState<ProfileData>(
+    () => initialSnapshot?.profile ?? DEFAULT_PROFILE
+  );
+  const [projects, setProjects] = useState<ProjectItem[]>(
+    () => initialSnapshot?.projects ?? DEFAULT_PROJECTS
+  );
+  const [skills, setSkills] = useState<SkillItem[]>(
+    () => initialSnapshot?.skills ?? DEFAULT_SKILLS
+  );
+  const [experiences, setExperiences] = useState<ExperienceItem[]>(
+    () => initialSnapshot?.experiences ?? DEFAULT_EXPERIENCES
+  );
+  const [education, setEducation] = useState<EducationItem[]>(
+    () => initialSnapshot?.education ?? DEFAULT_EDUCATION
+  );
+  const [stats, setStats] = useState<PublicStatsData>(
+    () => initialSnapshot?.stats ?? DEFAULT_STATS
+  );
+  const [seeded, setSeeded] = useState<boolean>(() => Boolean(initialSnapshot?.seeded));
   const [liked, setLiked] = useState<boolean>(() => {
     try {
       return localStorage.getItem('hrn-liked') === '1';
@@ -155,23 +172,31 @@ export default function App() {
     if (!failed.has('education')) setEducation(data.education);
     if (!failed.has('stats')) setStats(data.stats);
     if (!failed.has('profile')) setSeeded(data.seeded);
+    writeCachedPortfolioSnapshot(data);
+    setContentReady(true);
+    return data;
   }, []);
 
   useEffect(() => {
-    refreshContent().then(() => {
-      try {
-        if (!sessionStorage.getItem('hrn-visited')) {
-          sessionStorage.setItem('hrn-visited', '1');
-          incrementPublicStat('totalVisits').then((ok) => {
-            if (ok) {
-              setStats((prev) => ({ ...prev, totalVisits: prev.totalVisits + 1 }));
-            }
-          });
+    refreshContent()
+      .then((data) => {
+        if (!data.hasStats) return;
+        try {
+          if (!sessionStorage.getItem('hrn-visited')) {
+            sessionStorage.setItem('hrn-visited', '1');
+            incrementPublicStat('totalVisits').then((ok) => {
+              if (ok) {
+                setStats((prev) => ({ ...prev, totalVisits: prev.totalVisits + 1 }));
+              }
+            });
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
-      }
-    });
+      })
+      .catch(() => {
+        setContentReady(true);
+      });
   }, [refreshContent]);
 
   // Refresh when returning to tab or reconnecting internet (throttled to avoid extra reads)
@@ -265,7 +290,14 @@ export default function App() {
               onClick={() => navigate('home')}
               className="text-sm font-bold font-latin tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0"
             >
-              {profile.handle}
+              {contentReady ? (
+                profile.handle
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-3.5 w-16 rounded bg-zinc-200 dark:bg-zinc-800 animate-pulse align-middle"
+                />
+              )}
             </button>
           </div>
 
@@ -321,7 +353,7 @@ export default function App() {
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            {profile.githubUsername && (
+            {contentReady && profile.githubUsername && (
               <a
                 href={`https://github.com/${encodeURIComponent(profile.githubUsername)}`}
                 target="_blank"
@@ -346,50 +378,87 @@ export default function App() {
               {toastError}
             </div>
           )}
-          {activePage === 'home' && (
-            <HomePage
-              profile={profile}
-              projectsCount={projects.length}
-              stats={stats}
-              onNavigate={navigate}
-              onDownloadResume={handleDownloadResume}
-              downloadingResume={downloadingResume}
-            />
-          )}
-          {activePage === 'about' && <AboutPage profile={profile} />}
-          {activePage === 'projects' && (
-            <ProjectsPage
-              projects={projects}
-              initialSlug={targetProjectSlug}
-              onClearInitialSlug={() => setTargetProjectSlug(null)}
-            />
-          )}
-          {activePage === 'skills' && <SkillsPage skills={skills} />}
-          {activePage === 'experience' && <ExperiencePage experiences={experiences} />}
-          {activePage === 'education' && <EducationPage education={education} />}
-          {activePage === 'contact' && <ContactPage profile={profile} />}
-          {activePage === 'stats' && (
-            <StatsPage profile={profile} stats={stats} onLike={handleLike} liked={liked} />
-          )}
-          {activePage === 'admin' && (
-            <AdminPanel
-              user={user}
-              authReady={authReady}
-              seeded={seeded}
-              profile={profile}
-              projects={projects}
-              skills={skills}
-              experiences={experiences}
-              education={education}
-              onRefresh={() => refreshContent({ forceServer: true })}
-            />
-          )}
+          {!contentReady && activePage !== 'admin' ? (
+            <section
+              aria-busy="true"
+              aria-label="در حال بارگذاری محتوا"
+              className="min-h-[68vh] flex flex-col justify-center py-8 md:py-16"
+            >
+              <div className="max-w-3xl space-y-6 animate-pulse">
+                <div className="h-7 w-64 max-w-full rounded-lg bg-zinc-200 dark:bg-zinc-800/80" />
+                <div className="space-y-3">
+                  <div className="h-12 w-full max-w-xl rounded-xl bg-zinc-200/90 dark:bg-zinc-800/70" />
+                  <div className="h-12 w-4/5 max-w-md rounded-xl bg-zinc-200/80 dark:bg-zinc-800/60" />
+                </div>
+                <div className="space-y-2.5 max-w-2xl pt-1">
+                  <div className="h-4 w-full rounded bg-zinc-200/80 dark:bg-zinc-800/60" />
+                  <div className="h-4 w-11/12 rounded bg-zinc-200/70 dark:bg-zinc-800/50" />
+                  <div className="h-4 w-3/4 rounded bg-zinc-200/60 dark:bg-zinc-800/40" />
+                </div>
+                <div className="flex items-center gap-3 pt-2">
+                  <div className="h-10 w-32 rounded-lg bg-zinc-200 dark:bg-zinc-800/80" />
+                  <div className="h-10 w-28 rounded-lg bg-zinc-200/80 dark:bg-zinc-800/60" />
+                </div>
+                <div className="pt-10 border-t border-zinc-200/80 dark:border-zinc-800/70 grid grid-cols-3 gap-6 max-w-lg">
+                  {[0, 1, 2].map((idx) => (
+                    <div key={idx} className="space-y-2">
+                      <div className="h-7 w-12 rounded bg-zinc-200 dark:bg-zinc-800/80" />
+                      <div className="h-3 w-20 rounded bg-zinc-200/70 dark:bg-zinc-800/50" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          ) : (
+            <>
+              {activePage === 'home' && (
+                <HomePage
+                  profile={profile}
+                  projectsCount={projects.length}
+                  stats={stats}
+                  onNavigate={navigate}
+                  onDownloadResume={handleDownloadResume}
+                  downloadingResume={downloadingResume}
+                />
+              )}
+              {activePage === 'about' && <AboutPage profile={profile} />}
+              {activePage === 'projects' && (
+                <ProjectsPage
+                  projects={projects}
+                  initialSlug={targetProjectSlug}
+                  onClearInitialSlug={() => setTargetProjectSlug(null)}
+                />
+              )}
+              {activePage === 'skills' && <SkillsPage skills={skills} />}
+              {activePage === 'experience' && <ExperiencePage experiences={experiences} />}
+              {activePage === 'education' && <EducationPage education={education} />}
+              {activePage === 'contact' && <ContactPage profile={profile} />}
+              {activePage === 'stats' && (
+                <StatsPage profile={profile} stats={stats} onLike={handleLike} liked={liked} />
+              )}
+              {activePage === 'admin' && (
+                <AdminPanel
+                  user={user}
+                  authReady={authReady}
+                  seeded={seeded}
+                  profile={profile}
+                  projects={projects}
+                  skills={skills}
+                  experiences={experiences}
+                  education={education}
+                  onRefresh={async () => {
+                    await refreshContent({ forceServer: true });
+                  }}
+                />
+              )}
 
-          <PageNavFooter
-            activePage={activePage}
-            onNavigate={navigate}
-            displayName={profile.displayName}
-          />
+              <PageNavFooter
+                activePage={activePage}
+                onNavigate={navigate}
+                displayName={profile.displayName}
+              />
+            </>
+          )}
         </main>
         </div>
 
